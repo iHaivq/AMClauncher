@@ -42,6 +42,20 @@ Optional build-time environment overrides:
 - `AMC_SENTRY_DSN` (disabled by default)
 - `AMC_UPDATER_ENDPOINT` / `AMC_UPDATER_PUBKEY` (optional self-updater endpoints)
 
+## Running & Building (Linux)
+
+### Quick Launch
+Download one of the Linux `beta-0.7` packages from Releases:
+- **AppImage**: `chmod +x AMC-Launcher-beta-0.7-linux-x86_64.AppImage && ./AMC-Launcher-beta-0.7-linux-x86_64.AppImage`
+- **Debian / Ubuntu (`.deb`)**: `sudo apt install ./AMC-Launcher-beta-0.7-linux-x86_64.deb`
+- **Portable Tarball (`.tar.gz`)**: extract `AMC-Launcher-beta-0.7-linux-x86_64.tar.gz` and run `./amc-launcher` (or `./install.sh` to install desktop entry, icons, and `oneclient://` handler into `~/.local`)
+
+### Build From Source
+```bash
+chmod +x ./build-amc-launcher-linux.sh
+./build-amc-launcher-linux.sh --test --release --package
+```
+
 ## Attribution & License
 
 AMC Launcher is maintained by **AMC Studio** as a fork of **OneClient / OneLauncher** by **Polyfrost and Contributors**.

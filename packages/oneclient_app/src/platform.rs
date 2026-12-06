@@ -409,6 +409,25 @@ pub fn copy_image_to_clipboard(path: std::path::PathBuf) {
     });
 }
 
+/// Returns whether the platform tray integration can start cleanly without panicking.
+#[must_use]
+pub fn tray_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match zbus::blocking::Connection::session() {
+            Ok(_) => true,
+            Err(err) => {
+                tracing::warn!(%err, "D-Bus session bus unavailable; disabling system tray icon");
+                false
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 pub mod tray {
     use std::cell::RefCell;
 

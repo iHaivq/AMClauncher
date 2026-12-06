@@ -45,7 +45,7 @@ pub fn desktop_entry(name: &str, exe: &Path, folder: &str, icon: &str) -> String
          Type=Application\n\
          Version=1.0\n\
          Name={name}\n\
-         Comment=Launch {name} with OneClient\n\
+         Comment=Launch {name} with AMC Launcher\n\
          Exec={exec}\n\
          Icon={icon}\n\
          Terminal=false\n\
@@ -60,7 +60,7 @@ pub fn url_handler_entry(exe: &Path, scheme: &str, icon: &str) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=OneClient\n\
+         Name=AMC Launcher\n\
          Exec={exec} %u\n\
          Icon={icon}\n\
          Terminal=false\n\
@@ -147,6 +147,7 @@ mod tests {
         assert!(!entry.lines().any(|line| line.starts_with("Exec=/bin/sh")));
         assert!(entry.contains(r#"Exec="/usr/bin/oneclient_app" --launch "pack""#));
         assert!(entry.contains("Name=Pack Exec=/bin/sh"));
+        assert!(entry.contains("Comment=Launch Pack Exec=/bin/sh with AMC Launcher"));
     }
 
     #[test]
@@ -168,6 +169,7 @@ mod tests {
             "oneclient_app",
         );
         assert!(entry.contains(r#"Exec="/opt/One Client/oneclient_app" %u"#));
+        assert!(entry.contains("Name=AMC Launcher"));
         assert!(entry.contains("MimeType=x-scheme-handler/oneclient;"));
     }
 

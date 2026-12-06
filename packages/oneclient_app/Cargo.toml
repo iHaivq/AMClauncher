@@ -102,7 +102,7 @@ identifier = "com.amc.launcher"
 category = "Game"
 publisher = "AMC Studio"
 copyright = "GPL-3.0-only"
-homepage = "https://github.com/Polyfrost/OneLauncher"
+homepage = "https://github.com/iHaivq/AMClauncher"
 long-description = "AMC Launcher by AMC Studio — a performance-first Minecraft launcher forked from OneClient (OneLauncher)"
 formats = ["nsis", "app", "dmg", "deb", "appimage"]
 binaries = [{ path = "oneclient_app", main = true }]
@@ -111,11 +111,11 @@ icons = [
   "icons/64x64.png",
   "icons/128x128.png",
   "icons/128x128@2x.png",
+  "icons/512x512.png",
   "icons/icon.icns",
   "icons/icon.ico",
 ]
 resources = [
-  { src = "icons/generated/Assets.car", target = "Assets.car" },
   # >>> CRT_RESOURCES >>>
   # <<< CRT_RESOURCES <<<
 ]
@@ -187,8 +187,15 @@ SectionEnd
 """
 
 [package.metadata.packager.deb]
-depends = ["libdecor-0-plugin-1-cairo"]
-desktop-template = "distribution/linux/org.polyfrost.oneclient.template"
+depends = [
+  "libdecor-0-plugin-1-cairo",
+  "libfontconfig1",
+  "libfreetype6",
+  "libxkbcommon0",
+  "libdbus-1-3",
+  "libgl1",
+]
+desktop-template = "distribution/linux/com.amc.launcher.desktop.template"
 
 [package.metadata.packager.appimage]
 # desktop entry generated from the deb template above via the linux config

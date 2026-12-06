@@ -314,7 +314,7 @@ fn main() {
         launch_config = launch_config.with_plugin(platform::frame::FramePlugin(settings.window_frame_fix));
     }
 
-    if show_tray_icon {
+    if show_tray_icon && platform::tray_supported() {
         launch_config = launch_config.with_tray(platform::tray::build, platform::tray::handle);
     }
 

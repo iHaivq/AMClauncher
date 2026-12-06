@@ -1,0 +1,158 @@
+name: Build & Verify Linux Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub Release tag to attach Linux assets to
+        required: false
+        default: beta-0.7
+      upload_release:
+        description: Upload packaged Linux assets to the GitHub Release
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+  AMC_RELEASES_URL: https://github.com/iHaivq/AMClauncher/releases
+  APPIMAGE_EXTRACT_AND_RUN: "1"
+  NO_STRIP: "true"
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (Build, Test, Smoke Check, Package)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build, runtime, and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config clang llvm lld cmake ninja-build \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libgl-dev libegl-dev libglvnd-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libdbus-1-dev libsqlite3-dev \
+            libdecor-0-plugin-1-cairo libgl1-mesa-dri mesa-utils \
+            xvfb dbus-x11 desktop-file-utils xdg-utils patchelf file \
+            squashfs-tools fakeroot dpkg-dev libfuse2t64
+
+      - name: Setup Rust toolchain & cache
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-namespace: linux-release-v1
+          save-cache: "true"
+
+      - name: Install cargo-packager
+        uses: ./.github/actions/install-cargo-tool
+        with:
+          tool: cargo-packager
+          version: "0.11.8"
+
+      - name: Run workspace tests natively on Linux
+        run: cargo test --workspace --lib
+
+      - name: Build release binary and portable tarball
+        run: |
+          chmod +x ./build-amc-launcher-linux.sh
+          ./build-amc-launcher-linux.sh --release --package
+          ldd target/release/oneclient_app
+
+      - name: Smoke test Linux binary under Xvfb + D-Bus and without D-Bus
+        run: |
+          smoke_home="$(mktemp -d)"
+          trap 'rm -rf "$smoke_home"' EXIT
+
+          HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" XDG_CONFIG_HOME="$smoke_home/.config" \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout --signal=TERM 8s xvfb-run -a dbus-run-session -- ./target/release/oneclient_app || rc=$?
+          rc="${rc:-0}"
+          echo "Xvfb + D-Bus exit status: $rc"
+          test "$rc" -eq 0 -o "$rc" -eq 124 -o "$rc" -eq 143
+
+          log_file="$(find "$smoke_home/.local/share/AMC/AMCLauncher/logs" -type f -name '*.log' | head -n1)"
+          echo "=== Log with D-Bus ($log_file) ==="
+          cat "$log_file"
+          grep -q "AMC Launcher beta-0.7 (release) on linux x86_64" "$log_file"
+          grep -q "database ready" "$log_file"
+
+          no_dbus_home="$(mktemp -d)"
+          trap 'rm -rf "$smoke_home" "$no_dbus_home"' EXIT
+          rc2=0
+          HOME="$no_dbus_home" XDG_DATA_HOME="$no_dbus_home/.local/share" XDG_CONFIG_HOME="$no_dbus_home/.config" \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            env -u DBUS_SESSION_BUS_ADDRESS \
+            timeout --signal=TERM 6s xvfb-run -a ./target/release/oneclient_app || rc2=$?
+          echo "Xvfb without D-Bus exit status: $rc2"
+          test "$rc2" -eq 0 -o "$rc2" -eq 124 -o "$rc2" -eq 143
+          no_dbus_log="$(find "$no_dbus_home/.local/share/AMC/AMCLauncher/logs" -type f -name '*.log' | head -n1)"
+          echo "=== Log without D-Bus ($no_dbus_log) ==="
+          cat "$no_dbus_log"
+          grep -q "disabling system tray icon" "$no_dbus_log"
+
+      - name: Package .deb and .AppImage with cargo-packager
+        run: |
+          ./build-amc-launcher-linux.sh --packager
+          mkdir -p dist
+
+          deb_file="$(find . -maxdepth 5 -path './.git' -prune -o -type f -name '*.deb' -print 2>/dev/null | head -n1 || true)"
+          appimage_file="$(find . -maxdepth 5 -path './.git' -prune -o -type f -name '*.AppImage' -print 2>/dev/null | head -n1 || true)"
+
+          echo "Found deb: ${deb_file:-none}"
+          echo "Found appimage: ${appimage_file:-none}"
+          test -n "$deb_file"
+          test -n "$appimage_file"
+
+          cp "$deb_file" dist/AMC-Launcher-beta-0.7-linux-x86_64.deb
+          cp "$appimage_file" dist/AMC-Launcher-beta-0.7-linux-x86_64.AppImage
+          chmod 0755 dist/AMC-Launcher-beta-0.7-linux-x86_64.AppImage
+
+          dpkg-deb --info dist/AMC-Launcher-beta-0.7-linux-x86_64.deb
+          dpkg-deb --contents dist/AMC-Launcher-beta-0.7-linux-x86_64.deb | head -n 40
+
+          extract_dir="$(mktemp -d)"
+          trap 'rm -rf "$extract_dir"' EXIT
+          (
+            cd "$extract_dir"
+            "$GITHUB_WORKSPACE/dist/AMC-Launcher-beta-0.7-linux-x86_64.AppImage" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            ls -la squashfs-root
+            app_home="$extract_dir/home"
+            mkdir -p "$app_home"
+            rc_app=0
+            HOME="$app_home" XDG_DATA_HOME="$app_home/.local/share" XDG_CONFIG_HOME="$app_home/.config" \
+              LIBGL_ALWAYS_SOFTWARE=1 \
+              timeout --signal=TERM 6s xvfb-run -a dbus-run-session -- ./squashfs-root/AppRun || rc_app=$?
+            echo "AppImage AppRun exit status: $rc_app"
+            test "$rc_app" -eq 0 -o "$rc_app" -eq 124 -o "$rc_app" -eq 143
+          )
+
+          ls -lh dist/
+
+      - name: Upload Linux workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: amc-launcher-linux-x86_64
+          path: |
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.tar.gz
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.deb
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.AppImage
+
+      - name: Attach Linux assets to GitHub Release
+        if: ${{ inputs.upload_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" \
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.tar.gz \
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.deb \
+            dist/AMC-Launcher-beta-0.7-linux-x86_64.AppImage \
+            --clobber
+          gh release view "${{ inputs.release_tag }}" --json tagName,assets

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=AMC Launcher
+Comment=AMC Launcher by AMC Studio — performance-first Minecraft launcher (fork of OneClient)
+Exec={{exec}} %u
+Icon={{icon}}
+Type=Application
+Terminal=false
+StartupNotify=true
+Categories=Game;ActionGame;AdventureGame;Simulation;
+Keywords=mc;minecraft;game;amc
+MimeType=x-scheme-handler/oneclient;
+StartupWMClass=amc_launcher
+Version=1.4
