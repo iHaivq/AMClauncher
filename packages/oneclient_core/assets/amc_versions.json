@@ -1,0 +1,114 @@
+{
+  "clusters": [
+    {
+      "major_version": 8,
+      "name": "Bountiful Update",
+      "art": "/oneclient/versions/art/Ocean_Update_1.8.webp",
+      "long_description": "Minecraft 1.8.9 remains a classic favorite for lightweight PvP and minigames, tuned with optimization mods.",
+      "tags": [
+        "Bountiful Update"
+      ],
+      "entries": [
+        {
+          "minor_version": 9,
+          "loader": "ornithe",
+          "tags": [
+            "PvP"
+          ]
+        }
+      ]
+    },
+    {
+      "major_version": 21,
+      "name": "Tricky Trials",
+      "art": "/oneclient/versions/art/Tricky_Trials.webp",
+      "long_description": "Minecraft 1.21 introduces trial chambers, copper variants, and combat adventures, paired with modern FPS optimizations.",
+      "tags": [
+        "Tricky Trials"
+      ],
+      "entries": [
+        {
+          "minor_version": 1,
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        },
+        {
+          "minor_version": 10,
+          "name": "The Copper Age",
+          "art": "/oneclient/versions/art/Copper_Age.webp",
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        },
+        {
+          "minor_version": 11,
+          "name": "Mounts of Mayhem",
+          "art": "/oneclient/versions/art/Mounts_Mayhem.webp",
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        }
+      ]
+    },
+    {
+      "major_version": 26,
+      "name": "Minecraft from 2026",
+      "art": "/oneclient/versions/art/Tiny_Takeover.webp",
+      "long_description": "Minecraft 26.x releases optimized for smooth performance on Fabric.",
+      "tags": [
+        "Tiny Takeover"
+      ],
+      "entries": [
+        {
+          "minor_version": 1,
+          "patch_version": 2,
+          "name": "Tiny Takeover",
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        },
+        {
+          "minor_version": 2,
+          "name": "Chaos Cubed",
+          "art": "/oneclient/versions/art/Chaos_Cubed.webp",
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        },
+        {
+          "minor_version": 3,
+          "name": "Wilderness Bound",
+          "art": "/oneclient/versions/art/Wilderness_Bound.webp",
+          "loader": "fabric",
+          "tags": [
+            "PvP",
+            "Survival"
+          ]
+        }
+      ]
+    }
+  ],
+  "migrations": [
+    {
+      "id": "2026-07-15-26.1-to-26.1.2-fabric",
+      "from": {
+        "mc_version": "26.1",
+        "loader": "fabric"
+      },
+      "to": {
+        "mc_version": "26.1.2"
+      }
+    }
+  ]
+}

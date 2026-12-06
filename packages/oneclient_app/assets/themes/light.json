@@ -1,0 +1,20 @@
+{
+  "name": "AMC Light",
+  "colors": {
+    "light": true,
+    "page": "#F4F1EA",
+    "page_elevated": "#ECE7DC",
+    "card": "#FFFFFF",
+    "component": "#E6E0D3",
+    "component_hover": "#DDD5C5",
+    "border": "#7A746838",
+    "text": "#141414",
+    "text_secondary": "#524E46",
+    "text_muted": "#7A7468",
+    "accent": "#C8920F",
+    "accent_hover": "#B07D0A",
+    "accent_light": "#FFE18A",
+    "accent_muted": "#8E6508",
+    "accent_surface": "#F4E9C9"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "Minecraft Dark",
+  "radius_scale": 0,
+  "font": "Minecraft",
+  "mono_font": "Minecraft",
+  "pixel_font_size": 10,
+  "pixel_icons": true,
+  "colors": {
+    "light": false,
+    "page": "#141414",
+    "page_elevated": "#1D1D1D",
+    "card": "#242424",
+    "component": "#2D2D2D",
+    "component_hover": "#363636",
+    "border": "#FFFFFF17",
+    "text": "#F5F5F5",
+    "text_secondary": "#B5B5B5",
+    "text_muted": "#858585",
+    "accent": "#E5B52F",
+    "accent_hover": "#F5CD55",
+    "accent_light": "#FFE18A",
+    "accent_muted": "#A9842A",
+    "accent_surface": "#332B18"
+  }
+}
