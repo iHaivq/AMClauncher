@@ -216,8 +216,8 @@ pub struct SkinsState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountPreviewCosmetics {
-    pub skin: Option<(Vec<u8>, bool)>,
-    pub cape: Option<Vec<u8>>,
+    pub skin: Option<(bytes::Bytes, bool)>,
+    pub cape: Option<bytes::Bytes>,
     pub settings: AccountSkinSettings,
 }
 
@@ -562,7 +562,7 @@ pub async fn read_account_preview_cosmetics(
         polyio::read(&root.join("skins").join(&choice.file_name))
             .await
             .ok()
-            .map(|bytes| (bytes, choice.variant == SkinVariant::Slim))
+            .map(|bytes| (bytes::Bytes::from(bytes), choice.variant == SkinVariant::Slim))
     } else {
         None
     };
@@ -575,6 +575,7 @@ pub async fn read_account_preview_cosmetics(
         polyio::read(&root.join(sub).join(&choice.file_name))
             .await
             .ok()
+            .map(bytes::Bytes::from)
     } else {
         None
     };

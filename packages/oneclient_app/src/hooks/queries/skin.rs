@@ -24,7 +24,7 @@ pub fn use_player_cosmetics(uuid: String) -> (Bytes, bool, Option<Bytes>) {
     let default_slim = (java_string_hash(&uuid) & 1) == 1;
 
     let (skin, slim) = match local.skin {
-        Some((bytes, slim)) => (Bytes::from(bytes), slim),
+        Some((bytes, slim)) => (bytes, slim),
         None => match crate::hooks::loaded_image(skin_url.as_deref(), &skin_query) {
             Some((_, bytes)) => (bytes, is_slim),
             None if default_slim => (alex.read().clone(), true),
@@ -33,7 +33,7 @@ pub fn use_player_cosmetics(uuid: String) -> (Bytes, bool, Option<Bytes>) {
     };
 
     let cape = match local.cape {
-        Some(bytes) => Some(Bytes::from(bytes)),
+        Some(bytes) => Some(bytes),
         None => crate::hooks::loaded_image(cape_url.as_deref(), &cape_query)
             .map(|(_, bytes)| bytes),
     };

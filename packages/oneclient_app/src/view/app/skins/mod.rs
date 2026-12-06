@@ -69,6 +69,23 @@ enum StatusBanner {
     Error(String),
 }
 
+#[derive(Clone)]
+struct AliveGuard(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl AliveGuard {
+    fn new() -> Self {
+        Self(std::rc::Rc::new(std::cell::Cell::new(true)))
+    }
+
+    fn mark_dropped(&self) {
+        self.0.set(false);
+    }
+
+    fn is_alive(&self) -> bool {
+        self.0.get()
+    }
+}
+
 #[derive(PartialEq)]
 pub struct Skins;
 
@@ -77,6 +94,14 @@ impl Component for Skins {
         let current_query = use_current_account();
         let accounts_query = use_accounts();
         let set_default = use_set_default_account();
+
+        let alive = use_hook(AliveGuard::new);
+        use_hook({
+            let alive = alive.clone();
+            move || provide_context(alive)
+        });
+        let drop_guard = alive.clone();
+        use_drop(move || drop_guard.mark_dropped());
 
         let tab = use_state(|| SkinsTab::Skins);
         let yaw = use_state(|| PREVIEW_YAW_FRONT);
@@ -587,6 +612,7 @@ struct SkinsTabPanel {
 
 impl Component for SkinsTabPanel {
     fn render(&self) -> impl IntoElement {
+        let alive = use_hook(try_consume_context::<AliveGuard>);
         let is_microsoft = self.account.is_microsoft;
         let active_client_skin_id = self.local.client_skin.as_ref().and_then(|s| s.id.as_deref());
         let name_for_upload = self.upload_name;
@@ -663,6 +689,7 @@ impl Component for SkinsTabPanel {
                                         busy,
                                         status,
                                         name_for_upload,
+                                        alive.clone(),
                                     );
                                 }),
                         ),
@@ -1069,6 +1096,7 @@ struct CapesTabPanel {
 
 impl Component for CapesTabPanel {
     fn render(&self) -> impl IntoElement {
+        let alive = use_hook(try_consume_context::<AliveGuard>);
         let is_microsoft = self.account.is_microsoft;
         let uid = self.account.uid.clone();
         let name_for_upload = self.upload_name;
@@ -1106,7 +1134,14 @@ impl Component for CapesTabPanel {
                         .on_press(move |_| {
                             let draft = name_for_upload.read().clone();
                             let u = uid.clone();
-                            pick_and_save_cape(draft, u, busy, status, name_for_upload);
+                            pick_and_save_cape(
+                                draft,
+                                u,
+                                busy,
+                                status,
+                                name_for_upload,
+                                alive.clone(),
+                            );
                         }),
                 )
                 .into_element(),
@@ -1626,6 +1661,7 @@ fn pick_cosmetic_and_apply<F, Fut>(
     mut busy: State<bool>,
     mut status: State<Option<StatusBanner>>,
     mut name_input: State<String>,
+    alive: Option<AliveGuard>,
     apply_fn: F,
 ) where
     F: FnOnce(String, Vec<u8>) -> Fut + Send + 'static,
@@ -1637,6 +1673,7 @@ fn pick_cosmetic_and_apply<F, Fut>(
     busy.set(true);
     status.set(None);
     spawn_in_window(async move {
+        let still_alive = || alive.as_ref().is_none_or(AliveGuard::is_alive);
         let picked = rfd::AsyncFileDialog::new()
             .set_title(dialog_title)
             .add_filter("Image files", &["png", "webp", "jpg", "jpeg"])
@@ -1645,7 +1682,9 @@ fn pick_cosmetic_and_apply<F, Fut>(
             .await;
 
         let Some(file) = picked else {
-            busy.set(false);
+            if still_alive() {
+                busy.set(false);
+            }
             return;
         };
 
@@ -1671,15 +1710,19 @@ fn pick_cosmetic_and_apply<F, Fut>(
         })
         .await;
 
-        match res {
-            Ok(()) => {
-                name_input.set(String::new());
-                invalidate_player_cosmetics_queries().await;
-                status.set(Some(StatusBanner::Success(success_msg.to_string())));
-            }
-            Err(err) => status.set(Some(StatusBanner::Error(format!("{err:#}")))),
+        if res.is_ok() {
+            invalidate_player_cosmetics_queries().await;
         }
-        busy.set(false);
+        if still_alive() {
+            match res {
+                Ok(()) => {
+                    name_input.set(String::new());
+                    status.set(Some(StatusBanner::Success(success_msg.to_string())));
+                }
+                Err(err) => status.set(Some(StatusBanner::Error(format!("{err:#}")))),
+            }
+            busy.set(false);
+        }
     });
 }
 
@@ -1690,6 +1733,7 @@ fn pick_and_save_skin(
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
     name_input: State<String>,
+    alive: Option<AliveGuard>,
 ) {
     pick_cosmetic_and_apply(
         "Choose Minecraft Skin (PNG, WebP, or JPEG)",
@@ -1698,6 +1742,7 @@ fn pick_and_save_skin(
         busy,
         status,
         name_input,
+        alive,
         move |label_name, bytes| async move {
             let saved = save_skin_png(label_name, &bytes, variant).await?;
             set_account_client_skin(
@@ -1721,6 +1766,7 @@ fn pick_and_save_cape(
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
     name_input: State<String>,
+    alive: Option<AliveGuard>,
 ) {
     pick_cosmetic_and_apply(
         "Choose Minecraft Cape (PNG, WebP, or JPEG)",
@@ -1729,6 +1775,7 @@ fn pick_and_save_cape(
         busy,
         status,
         name_input,
+        alive,
         move |label_name, bytes| async move {
             let saved = save_custom_cape_png(label_name, &bytes).await?;
             set_account_client_cape_custom(&uid, &saved.id).await?;
@@ -1913,6 +1960,77 @@ mod tests {
         }
         assert!(test.find(|_, el| {
             Label::try_downcast(el).filter(|l| l.text == "Saved Custom Skins")
+        }).is_some());
+    }
+
+    #[test]
+    fn saved_skin_card_and_status_banner_render_cleanly() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+
+        fn app() -> Element {
+            let upload_name = use_state(String::new);
+            let variant = use_state(|| SkinVariant::Classic);
+            let busy = use_state(|| false);
+            let status = use_state(|| {
+                Some(StatusBanner::Success(
+                    "Uploaded and equipped custom skin (client-side).".to_string(),
+                ))
+            });
+            let account = CosmeticAccount {
+                id: uuid::Uuid::nil(),
+                uid: uuid::Uuid::nil().hyphenated().to_string(),
+                is_microsoft: true,
+            };
+            let entry = SavedSkinEntry {
+                id: "skin-1".to_string(),
+                name: "Uploaded Skin".to_string(),
+                file_name: "skin-1.png".to_string(),
+                variant: SkinVariant::Classic,
+                created_at: 1,
+            };
+            let local = AccountSkinSettings {
+                client_skin: Some(ClientSkinChoice {
+                    id: Some("skin-1".to_string()),
+                    name: "Uploaded Skin".to_string(),
+                    file_name: "skin-1.png".to_string(),
+                    variant: SkinVariant::Classic,
+                }),
+                client_cape: None,
+            };
+
+            rect()
+                .vertical()
+                .width(Size::px(900.))
+                .height(Size::px(700.))
+                .maybe_child(status.read().as_ref().map(status_banner))
+                .child(
+                    SkinsTabPanel {
+                        account,
+                        profile: None,
+                        local,
+                        saved_skins: vec![entry],
+                        upload_name,
+                        chosen_variant: variant.read().clone(),
+                        variant,
+                        is_busy: false,
+                        busy,
+                        status,
+                    }
+                    .into_element(),
+                )
+                .into_element()
+        }
+
+        let mut test = launch_test(app);
+        for _ in 0..5 {
+            test.sync_and_update();
+        }
+        assert!(test.find(|_, el| {
+            Label::try_downcast(el).filter(|l| l.text == "Uploaded Skin")
+        }).is_some());
+        assert!(test.find(|_, el| {
+            Label::try_downcast(el).filter(|l| l.text == "Equipped (Client)")
         }).is_some());
     }
 }
