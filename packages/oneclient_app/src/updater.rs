@@ -1,14 +1,29 @@
 use std::cell::Cell;
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
 
 use cargo_packager_updater::{Config, Error, Update, UpdaterBuilder, WindowsConfig, check_update};
+use oneclient_common::constants::RELEASE_VERSION;
 use oneclient_events::{Choice, EventBus, Prompt};
 use oneclient_java::{HostArch, HostOs, HostTarget};
+use oneclient_net::{NetConfig, RequestClient, ResponseNotifyOptions, download_verified};
+use polyio::Checksum;
+use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::constants::{RELEASES_URL, UPDATER_ENDPOINT, UPDATER_PUBKEY};
+use crate::constants::{GITHUB_RELEASES_API_URL, RELEASES_URL, UPDATER_ENDPOINT, UPDATER_PUBKEY};
 use crate::i18n::{t, tf};
 
 pub const UPDATE_CHOICE_INSTALL: &str = "update.install";
+const PROGRESS_STEP: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckOutcome {
+    UpToDate(String),
+    Available { version: String, url: String },
+    Downloaded { version: String },
+    Failed(String),
+}
 
 enum UpdateAnswer {
     Install,
@@ -26,14 +41,41 @@ fn update_prompt(version: &str) -> Prompt<UpdateAnswer> {
     .dismiss(t("oneclient.updater.prompt.not_now"))
 }
 
-const PROGRESS_STEP: u64 = 256 * 1024;
+pub fn cleanup_old_executable() {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let old = backup_exe_path(&exe);
+            if old.is_file() {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn backup_exe_path(exe: &Path) -> PathBuf {
+    let mut os = exe.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
 
 pub fn spawn_update_check(auto_install: bool, events: EventBus) {
     tokio::spawn(async move {
-        if let Err(err) = run_check(auto_install, events).await {
+        if let Err(err) = run_check(auto_install, false, events).await {
             tracing::warn!("update check failed: {err:#}");
         }
     });
+}
+
+pub async fn check_for_updates_now(events: EventBus) -> UpdateCheckOutcome {
+    match run_check(false, true, events).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            tracing::warn!("manual update check failed: {err:#}");
+            UpdateCheckOutcome::Failed(err.to_string())
+        }
+    }
 }
 
 /// Debug-only drives the full auto-update UX
@@ -76,33 +118,69 @@ async fn run_simulated_update() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run_check(auto_install: bool, events: EventBus) -> anyhow::Result<()> {
-    // `check_update` performs a blocking HTTP request so offload it to a thread pool
-    let Some(update) = tokio::task::spawn_blocking(check_for_update).await?? else {
-        tracing::info!("no update available");
-        return Ok(());
-    };
-
-    tracing::info!("update available: {}", update.version);
-
-    // cargo-packager-updater can only replace an AppImage in place deb/rpm installs live
-    // under a package-managed path that an install would fail on or clobber
-    if !can_self_update() {
-        tracing::info!("install is not self-updatable (non-AppImage Linux); notifying only");
-        notify_manual_update(&events, &update.version);
-        return Ok(());
-    }
-
-    if !auto_install && events.ask(update_prompt(&update.version)).await?.is_none() {
-        tracing::info!("user declined update {}", update.version);
-        return Ok(());
-    }
-
-    download_and_install(update, events).await
+fn auto_update_disabled_by_env() -> bool {
+    std::env::var_os("ONECLIENT_DISABLE_AUTOUPDATE")
+        .is_some_and(|val| val.eq_ignore_ascii_case("1"))
 }
 
-fn notify_manual_update(events: &EventBus, version: &str) {
-    let Some(releases_url) = RELEASES_URL.filter(|url| !url.trim().is_empty()) else {
+fn has_packager_manifest() -> bool {
+    UPDATER_ENDPOINT.is_some_and(|v| !v.trim().is_empty())
+        && UPDATER_PUBKEY.is_some_and(|v| !v.trim().is_empty())
+}
+
+async fn run_check(
+    auto_install: bool,
+    manual: bool,
+    events: EventBus,
+) -> anyhow::Result<UpdateCheckOutcome> {
+    if !manual && auto_update_disabled_by_env() {
+        tracing::info!("update check skipped via ONECLIENT_DISABLE_AUTOUPDATE");
+        return Ok(UpdateCheckOutcome::UpToDate(RELEASE_VERSION.to_string()));
+    }
+
+    if has_packager_manifest() {
+        // `check_update` performs a blocking HTTP request so offload it to a thread pool
+        let Some(update) = tokio::task::spawn_blocking(check_for_update).await?? else {
+            tracing::info!("no update available");
+            return Ok(UpdateCheckOutcome::UpToDate(RELEASE_VERSION.to_string()));
+        };
+
+        let version = update.version.clone();
+        tracing::info!("update available: {version}");
+
+        if !can_self_update_packager() {
+            tracing::info!("install is not self-updatable (non-AppImage Linux); notifying only");
+            notify_manual_update(&events, &version, RELEASES_URL);
+            return Ok(UpdateCheckOutcome::Available {
+                version,
+                url: RELEASES_URL
+                    .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
+                    .to_string(),
+            });
+        }
+
+        if !auto_install && events.ask(update_prompt(&version)).await?.is_none() {
+            tracing::info!("user postponed the update");
+            return Ok(UpdateCheckOutcome::Available {
+                version,
+                url: RELEASES_URL
+                    .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
+                    .to_string(),
+            });
+        }
+
+        download_and_install_packager(update, events).await?;
+        return Ok(UpdateCheckOutcome::Downloaded { version });
+    }
+
+    check_github_updates(auto_install, manual, events).await
+}
+
+fn notify_manual_update(events: &EventBus, version: &str, url_override: Option<&str>) {
+    let Some(releases_url) = url_override
+        .or(RELEASES_URL)
+        .filter(|url| !url.trim().is_empty())
+    else {
         return;
     };
     events
@@ -118,25 +196,17 @@ fn notify_manual_update(events: &EventBus, version: &str) {
 /// Debug-only shows the notify-only toast that non-self-updatable installs get
 pub fn simulate_manual_update_toast() {
     match crate::launcher::state() {
-        Ok(state) => notify_manual_update(&state.services.events, "9999.9999.9999"),
+        Ok(state) => notify_manual_update(&state.services.events, "9999.9999.9999", None),
         Err(err) => tracing::warn!("simulated update toast failed: {err:#}"),
     }
 }
 
-fn can_self_update() -> bool {
+fn can_self_update_packager() -> bool {
     if cfg!(debug_assertions) {
         return false;
     }
 
-    if UPDATER_ENDPOINT.is_none_or(|v| v.trim().is_empty())
-        || UPDATER_PUBKEY.is_none_or(|v| v.trim().is_empty())
-    {
-        return false;
-    }
-
-    if std::env::var_os("ONECLIENT_DISABLE_AUTOUPDATE")
-        .is_some_and(|val| val.eq_ignore_ascii_case("1"))
-    {
+    if !has_packager_manifest() || auto_update_disabled_by_env() {
         return false;
     }
 
@@ -196,7 +266,486 @@ fn native_update_target(built_for: HostTarget, native: HostArch) -> Option<&'sta
     }
 }
 
-async fn download_and_install(update: Update, events: EventBus) -> anyhow::Result<()> {
+#[derive(Debug, Clone, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    name: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreStage {
+    Alpha,
+    Beta,
+    Rc,
+}
+
+impl PreStage {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Alpha => 0,
+            Self::Beta => 1,
+            Self::Rc => 2,
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "alpha" | "a" => Some(Self::Alpha),
+            "beta" | "b" => Some(Self::Beta),
+            "rc" => Some(Self::Rc),
+            _ => None,
+        }
+    }
+}
+
+impl Ord for PreStage {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.rank().cmp(&other.rank())
+    }
+}
+
+impl PartialOrd for PreStage {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReleaseVersion {
+    major: u32,
+    minor: u32,
+    patch: u32,
+    pre: Option<(PreStage, u32)>,
+}
+
+impl Ord for ReleaseVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
+    }
+}
+
+impl PartialOrd for ReleaseVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_numeric_triplet(raw: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = raw.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn parse_stage_suffix(raw: &str) -> Option<(PreStage, u32)> {
+    let cleaned = raw.trim();
+    if let Some((head, num)) = cleaned.split_once(['.', '-'])
+        && let Some(stage) = PreStage::parse(head)
+        && let Ok(n) = num.parse::<u32>()
+    {
+        return Some((stage, n));
+    }
+    if let Some(stage) = PreStage::parse(cleaned) {
+        return Some((stage, 0));
+    }
+    for prefix in ["alpha", "beta", "rc"] {
+        if let Some(rest) = cleaned.strip_prefix(prefix)
+            && !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_digit())
+            && let Some(stage) = PreStage::parse(prefix)
+            && let Ok(n) = rest.parse::<u32>()
+        {
+            return Some((stage, n));
+        }
+    }
+    None
+}
+
+fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for prefix in ["amc-launcher-", "amc-", "release-", "v"] {
+        if let Some(stripped) = s.strip_prefix(prefix) {
+            s = stripped.to_string();
+            break;
+        }
+    }
+
+    if let Some((stage_raw, ver_raw)) = s.split_once(['-', '.'])
+        && let Some(stage) = PreStage::parse(stage_raw)
+        && ver_raw.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        let (ver_main, pre_num) = if let Some((num_part, suffix)) = ver_raw.split_once('-') {
+            let n = suffix.parse::<u32>().unwrap_or(0);
+            (num_part, n)
+        } else {
+            (ver_raw, 0)
+        };
+        let (major, minor, patch) = parse_numeric_triplet(ver_main)?;
+        return Some(ReleaseVersion {
+            major,
+            minor,
+            patch,
+            pre: Some((stage, pre_num)),
+        });
+    }
+
+    let (num_part, pre) = if let Some((left, right)) = s.split_once('-') {
+        (left, parse_stage_suffix(right))
+    } else {
+        (s.as_str(), None)
+    };
+    let (major, minor, patch) = parse_numeric_triplet(num_part)?;
+    Some(ReleaseVersion {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+fn current_release_version() -> ReleaseVersion {
+    parse_release_version(RELEASE_VERSION)
+        .or_else(|| parse_release_version(env!("CARGO_PKG_VERSION")))
+        .unwrap_or(ReleaseVersion {
+            major: 0,
+            minor: 7,
+            patch: 0,
+            pre: Some((PreStage::Beta, 0)),
+        })
+}
+
+fn select_github_release<'a>(
+    releases: &'a [GithubRelease],
+    current: &ReleaseVersion,
+) -> Option<(&'a GithubRelease, ReleaseVersion)> {
+    releases
+        .iter()
+        .filter(|rel| !rel.draft)
+        .filter_map(|rel| {
+            let parsed = parse_release_version(&rel.tag_name)
+                .or_else(|| parse_release_version(&rel.name))?;
+            (parsed > *current).then_some((rel, parsed))
+        })
+        .max_by(|(_, a), (_, b)| a.cmp(b))
+}
+
+fn is_allowed_github_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        url.host_str(),
+        Some(
+            "github.com"
+                | "api.github.com"
+                | "objects.githubusercontent.com"
+                | "release-assets.githubusercontent.com"
+        )
+    )
+}
+
+fn arch_matches(name_lower: &str, arch: HostArch) -> bool {
+    let is_arm64 = name_lower.contains("aarch64") || name_lower.contains("arm64");
+    match arch {
+        HostArch::Aarch64 => is_arm64,
+        HostArch::X86_64 => !is_arm64,
+        HostArch::X86 => !is_arm64 && (name_lower.contains("x86") || name_lower.contains("32")),
+        HostArch::Arm => !is_arm64 && name_lower.contains("arm"),
+    }
+}
+
+fn select_release_asset(
+    release: &GithubRelease,
+    os: HostOs,
+    arch: HostArch,
+    is_appimage: bool,
+) -> Option<&GithubAsset> {
+    let candidates: Vec<&GithubAsset> = release
+        .assets
+        .iter()
+        .filter(|a| is_allowed_github_url(&a.browser_download_url))
+        .collect();
+
+    let find_ext = |pred: &dyn Fn(&str) -> bool| -> Option<&GithubAsset> {
+        candidates.iter().copied().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            arch_matches(&lower, arch) && pred(&lower)
+        })
+    };
+
+    match os {
+        HostOs::Windows => find_ext(&|n| n.ends_with("-setup.exe"))
+            .or_else(|| find_ext(&|n| n.ends_with(".exe") && !n.contains("unins")))
+            .or_else(|| find_ext(&|n| n.contains("windows") && n.ends_with(".zip"))),
+        HostOs::Linux { .. } if is_appimage => find_ext(&|n| n.ends_with(".appimage")),
+        HostOs::Linux { .. } => find_ext(&|n| n.ends_with(".appimage"))
+            .or_else(|| find_ext(&|n| n.ends_with(".deb")))
+            .or_else(|| find_ext(&|n| n.contains("linux") && n.ends_with(".tar.gz"))),
+        HostOs::MacOs => {
+            find_ext(&|n| n.ends_with(".app.tar.gz")).or_else(|| find_ext(&|n| n.ends_with(".dmg")))
+        }
+    }
+}
+
+fn parse_sha256_digest(digest: Option<&str>) -> Option<Checksum> {
+    let hex = digest?.trim().strip_prefix("sha256:")?;
+    let checksum = Checksum::sha256(hex);
+    checksum.is_well_formed().then_some(checksum)
+}
+
+fn requester_for_update() -> anyhow::Result<RequestClient> {
+    if let Ok(state) = crate::launcher::state() {
+        return Ok(state.services.requester.clone());
+    }
+    Ok(RequestClient::new(NetConfig::default())?)
+}
+
+fn github_api_url() -> String {
+    std::env::var("AMC_GITHUB_RELEASES_API")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string())
+}
+
+async fn check_github_updates(
+    auto_install: bool,
+    manual: bool,
+    events: EventBus,
+) -> anyhow::Result<UpdateCheckOutcome> {
+    let client = requester_for_update()?;
+    let api_url = github_api_url();
+    tracing::info!(url = %api_url, current = RELEASE_VERSION, "checking GitHub releases for updates");
+
+    let releases: Vec<GithubRelease> = client
+        .get_json(
+            &api_url,
+            &[
+                ("Accept", "application/vnd.github+json"),
+                ("X-GitHub-Api-Version", "2022-11-28"),
+            ],
+        )
+        .await?;
+
+    let current = current_release_version();
+    let Some((release, _parsed)) = select_github_release(&releases, &current) else {
+        tracing::info!(current = RELEASE_VERSION, "no newer GitHub release available");
+        return Ok(UpdateCheckOutcome::UpToDate(RELEASE_VERSION.to_string()));
+    };
+
+    let version = if release.tag_name.trim().is_empty() {
+        release.name.clone()
+    } else {
+        release.tag_name.clone()
+    };
+    let page_url = if is_allowed_github_url(&release.html_url) {
+        release.html_url.clone()
+    } else {
+        RELEASES_URL
+            .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
+            .to_string()
+    };
+
+    tracing::info!(latest = %version, current = RELEASE_VERSION, "GitHub update available");
+
+    let target = HostTarget::native();
+    let is_appimage = std::env::var_os("APPIMAGE").is_some();
+    let asset = select_release_asset(release, target.os, target.arch, is_appimage);
+
+    let self_install_asset = (!cfg!(debug_assertions))
+        .then_some(asset)
+        .flatten()
+        .filter(|a| can_self_install_asset(target.os, &a.name, is_appimage));
+
+    let Some(asset) = self_install_asset else {
+        notify_manual_update(&events, &version, Some(&page_url));
+        return Ok(UpdateCheckOutcome::Available {
+            version,
+            url: page_url,
+        });
+    };
+
+    if !auto_install && events.ask(update_prompt(&version)).await?.is_none() {
+        if manual {
+            notify_manual_update(&events, &version, Some(&page_url));
+        }
+        return Ok(UpdateCheckOutcome::Available {
+            version,
+            url: page_url,
+        });
+    }
+
+    if let Err(err) = download_and_install_github_asset(&client, &events, &version, asset).await {
+        tracing::warn!(%version, error = %err, "GitHub self-update failed; falling back to release notification");
+        notify_manual_update(&events, &version, Some(&page_url));
+        return Err(err);
+    }
+
+    Ok(UpdateCheckOutcome::Downloaded { version })
+}
+
+fn can_self_install_asset(os: HostOs, asset_name: &str, is_appimage: bool) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    match os {
+        HostOs::Windows => lower.ends_with(".exe"),
+        HostOs::Linux { .. } => is_appimage && lower.ends_with(".appimage"),
+        HostOs::MacOs => false,
+    }
+}
+
+async fn download_and_install_github_asset(
+    client: &RequestClient,
+    events: &EventBus,
+    version: &str,
+    asset: &GithubAsset,
+) -> anyhow::Result<()> {
+    let label = tf("oneclient.updater.downloading", &[&version]);
+    let temp = std::env::temp_dir();
+    let ext = if asset.name.to_ascii_lowercase().ends_with(".appimage") {
+        "AppImage"
+    } else {
+        "exe"
+    };
+    let staged = temp.join(format!("amc-update-{}.{ext}", Uuid::new_v4()));
+    let checksum = parse_sha256_digest(asset.digest.as_deref());
+
+    let notify = ResponseNotifyOptions::standalone(label).done_label(tf(
+        "oneclient.updater.finished.body",
+        &[&version],
+    ));
+
+    if let Err(err) = download_verified(
+        client,
+        events,
+        &asset.browser_download_url,
+        &staged,
+        checksum.as_ref(),
+        asset.size,
+        Some(notify),
+    )
+    .await
+    {
+        let _ = polyio::remove_file(&staged).await;
+        return Err(err.into());
+    }
+
+    install_github_staged_file(&staged, asset, version)
+}
+
+#[cfg(windows)]
+fn install_github_staged_file(
+    staged: &Path,
+    asset: &GithubAsset,
+    _version: &str,
+) -> anyhow::Result<()> {
+    let header = std::fs::read(staged)?;
+    if !header.starts_with(b"MZ") {
+        let _ = std::fs::remove_file(staged);
+        anyhow::bail!("downloaded file is not a valid Windows executable");
+    }
+
+    if asset.name.to_ascii_lowercase().ends_with("-setup.exe") {
+        remove_leftover_installers(&std::env::temp_dir());
+        shell_execute(staged, "/S")?;
+        crate::ipc::send(crate::ipc::IpcCommand::Quit);
+        return Ok(());
+    }
+
+    let current = std::env::current_exe()?;
+    let backup = backup_exe_path(&current);
+    let _ = std::fs::remove_file(&backup);
+
+    if let Err(rename_err) = std::fs::rename(&current, &backup) {
+        tracing::warn!(error = %rename_err, "cannot replace current executable in place; launching downloaded binary directly");
+        shell_execute(staged, "")?;
+        crate::ipc::send(crate::ipc::IpcCommand::Quit);
+        return Ok(());
+    }
+
+    if let Err(move_err) = std::fs::rename(staged, &current).or_else(|_| {
+        std::fs::copy(staged, &current)?;
+        let _ = std::fs::remove_file(staged);
+        Ok::<(), std::io::Error>(())
+    }) {
+        let _ = std::fs::rename(&backup, &current);
+        return Err(move_err.into());
+    }
+
+    std::process::Command::new(&current).spawn()?;
+    crate::ipc::send(crate::ipc::IpcCommand::Quit);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_github_staged_file(
+    staged: &Path,
+    _asset: &GithubAsset,
+    _version: &str,
+) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bytes = std::fs::read(staged)?;
+    if !bytes.starts_with(b"\x7fELF") {
+        let _ = std::fs::remove_file(staged);
+        anyhow::bail!("downloaded file is not a valid ELF AppImage");
+    }
+    let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) else {
+        anyhow::bail!("not running inside an AppImage");
+    };
+
+    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))?;
+    if std::fs::rename(staged, &appimage).is_err() {
+        let tmp_next = appimage.with_extension("AppImage.next");
+        std::fs::copy(staged, &tmp_next)?;
+        std::fs::set_permissions(&tmp_next, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp_next, &appimage)?;
+        let _ = std::fs::remove_file(staged);
+    }
+
+    std::process::Command::new(&appimage).spawn()?;
+    crate::ipc::send(crate::ipc::IpcCommand::Quit);
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+fn install_github_staged_file(
+    _staged: &Path,
+    _asset: &GithubAsset,
+    _version: &str,
+) -> anyhow::Result<()> {
+    anyhow::bail!("direct self-replacement is not supported on this platform")
+}
+
+async fn download_and_install_packager(update: Update, events: EventBus) -> anyhow::Result<()> {
     let progress_id = Uuid::new_v4();
     let version = update.version.clone();
     let label = tf("oneclient.updater.downloading", &[&version]);
@@ -228,7 +777,7 @@ async fn download_and_install(update: Update, events: EventBus) -> anyhow::Resul
         events.progress(progress_id, &label, total, total);
 
         if let Err(err) = install(&update, bytes) {
-            let releases = RELEASES_URL.unwrap_or("https://github.com");
+            let releases = RELEASES_URL.unwrap_or("https://github.com/iHaivq/AMClauncher/releases");
             events.fail_progress(
                 progress_id,
                 t("oneclient.updater.failed.title"),
@@ -279,7 +828,7 @@ fn install(update: &Update, bytes: Vec<u8>) -> anyhow::Result<()> {
 const INSTALLER_PREFIX: &str = "oneclient-update-";
 
 #[cfg(windows)]
-fn remove_leftover_installers(dir: &std::path::Path) {
+fn remove_leftover_installers(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -331,7 +880,7 @@ fn command_line(args: &[String]) -> String {
 }
 
 #[cfg(windows)]
-fn shell_execute(file: &std::path::Path, parameters: &str) -> anyhow::Result<()> {
+fn shell_execute(file: &Path, parameters: &str) -> anyhow::Result<()> {
     use windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
@@ -371,6 +920,101 @@ mod tests {
         assert_eq!(target(HostOs::Windows, x64, x64), None);
         assert_eq!(target(HostOs::Windows, arm64, arm64), None);
         assert_eq!(target(HostOs::MacOs, x64, arm64), None);
+    }
+
+    #[test]
+    fn release_version_parses_beta_and_semver_tags_and_orders_correctly() {
+        let beta07 = parse_release_version("beta-0.7").unwrap();
+        let pkg07 = parse_release_version("0.7.0-beta").unwrap();
+        let beta06 = parse_release_version("beta-0.6").unwrap();
+        let beta071 = parse_release_version("beta-0.7.1").unwrap();
+        let beta08 = parse_release_version("beta-0.8").unwrap();
+        let stable07 = parse_release_version("v0.7.0").unwrap();
+        let stable08 = parse_release_version("0.8.0").unwrap();
+
+        assert_eq!(beta07, pkg07);
+        assert!(beta06 < beta07);
+        assert!(beta071 > beta07);
+        assert!(beta08 > beta071);
+        assert!(stable07 > beta07);
+        assert!(stable08 > stable07);
+        assert!(parse_release_version("not-a-version").is_none());
+    }
+
+    #[test]
+    fn github_release_selector_picks_newest_non_draft_higher_than_current() {
+        let current = parse_release_version("beta-0.7").unwrap();
+        let releases = vec![
+            GithubRelease {
+                tag_name: "beta-0.9".into(),
+                name: String::new(),
+                html_url: "https://github.com/iHaivq/AMClauncher/releases/tag/beta-0.9".into(),
+                draft: true,
+                assets: vec![],
+            },
+            GithubRelease {
+                tag_name: "beta-0.7".into(),
+                name: String::new(),
+                html_url: "https://github.com/iHaivq/AMClauncher/releases/tag/beta-0.7".into(),
+                draft: false,
+                assets: vec![],
+            },
+            GithubRelease {
+                tag_name: "beta-0.8".into(),
+                name: String::new(),
+                html_url: "https://github.com/iHaivq/AMClauncher/releases/tag/beta-0.8".into(),
+                draft: false,
+                assets: vec![],
+            },
+        ];
+
+        let (selected, _) = select_github_release(&releases, &current).unwrap();
+        assert_eq!(selected.tag_name, "beta-0.8");
+    }
+
+    #[test]
+    fn github_asset_selector_prefers_matching_os_and_arch() {
+        let release = GithubRelease {
+            tag_name: "beta-0.8".into(),
+            name: String::new(),
+            html_url: "https://github.com/iHaivq/AMClauncher/releases/tag/beta-0.8".into(),
+            draft: false,
+            assets: vec![
+                GithubAsset {
+                    name: "AMC-Launcher-beta-0.8-linux-x86_64.deb".into(),
+                    browser_download_url: "https://github.com/iHaivq/AMClauncher/releases/download/beta-0.8/a.deb".into(),
+                    size: 100,
+                    digest: None,
+                },
+                GithubAsset {
+                    name: "AMC-Launcher-beta-0.8-linux-x86_64.AppImage".into(),
+                    browser_download_url: "https://github.com/iHaivq/AMClauncher/releases/download/beta-0.8/a.AppImage".into(),
+                    size: 200,
+                    digest: None,
+                },
+                GithubAsset {
+                    name: "AMC.Launcher.exe".into(),
+                    browser_download_url: "https://github.com/iHaivq/AMClauncher/releases/download/beta-0.8/AMC.Launcher.exe".into(),
+                    size: 300,
+                    digest: Some("sha256:260bada686fc60200f82eceb3d3e8dedb7afb12082fdaf3dfc837ca3782ddcde".into()),
+                },
+            ],
+        };
+
+        assert_eq!(
+            select_release_asset(&release, HostOs::Windows, HostArch::X86_64, false)
+                .unwrap()
+                .name,
+            "AMC.Launcher.exe"
+        );
+        assert_eq!(
+            select_release_asset(&release, HostOs::Linux { musl: false }, HostArch::X86_64, true)
+                .unwrap()
+                .name,
+            "AMC-Launcher-beta-0.8-linux-x86_64.AppImage"
+        );
+        assert!(parse_sha256_digest(release.assets[2].digest.as_deref()).is_some());
+        assert!(parse_sha256_digest(Some("sha256:bad")).is_none());
     }
 
     #[cfg(windows)]

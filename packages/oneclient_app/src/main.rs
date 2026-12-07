@@ -178,6 +178,7 @@ impl App for AmcLauncherApp {
 }
 
 fn main() {
+    oneclient_app::updater::cleanup_old_executable();
     let cli = cli::parse();
 
     let mut builder = Builder::new_multi_thread();

@@ -315,6 +315,16 @@ impl RequestClient {
 
         self.send_as(request).await
     }
+
+    pub async fn get_json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<T, RequestError> {
+        let parsed: reqwest::Url = url.parse()?;
+        self.send_json(reqwest::Method::GET, parsed, None, extra_headers)
+            .await
+    }
 }
 
 #[cfg(test)]

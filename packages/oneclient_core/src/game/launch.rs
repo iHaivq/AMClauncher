@@ -432,6 +432,17 @@ async fn start(
         }
     }
 
+    if let Err(err) = crate::skins::sync_cluster_cosmetics_with_layout(
+        state,
+        cluster_id,
+        account,
+        mods_in_cluster,
+    )
+    .await
+    {
+        tracing::warn!(cluster_id, error = %err, "client-side skin/cape sync failed");
+    }
+
     if !dedicated {
         crate::game::link_cluster_logs(&cluster, &cwd).await;
     }

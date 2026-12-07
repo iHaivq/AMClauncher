@@ -15,11 +15,21 @@ use oneclient_common::paths;
 use oneclient_mc::SkinVariant;
 use oneclient_net::{RequestClient, download_verified};
 
-const CSL_JAR_NAME: &str = "CustomSkinLoader_Universal-15.1.jar";
+pub const CSL_JAR_NAME: &str = "CustomSkinLoader_Universal-15.1.jar";
 const CSL_JAR_URL: &str =
     "https://cdn.modrinth.com/data/idMHQ4n2/versions/yyYvYfZI/CustomSkinLoader_Universal-15.1.jar";
 const CSL_JAR_SHA1: &str = "324e6921ecd576e44875981466e7f22170b6541a";
 const CSL_MANAGED_MARKER: &str = ".amc-csl-managed";
+
+/// Returns whether `file_name` is the launcher-provisioned CustomSkinLoader JAR for `game_dir`.
+#[must_use]
+pub fn is_managed_csl_mod(game_dir: &Path, file_name: &str) -> bool {
+    file_name == CSL_JAR_NAME
+        && game_dir
+            .join("CustomSkinLoader")
+            .join(CSL_MANAGED_MARKER)
+            .is_file()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfficialCapePreset {
@@ -594,7 +604,34 @@ pub async fn sync_cluster_cosmetics(
     account: &MinecraftAccount,
 ) -> LauncherResult<()> {
     let cluster = state.clusters.get(cluster_id).await?;
+    let global = state.settings.read().global_game_settings.clone();
+    let profile = state.clusters.resolve_settings(&global, &cluster).await?;
+    let custom_args = profile.launch_args.as_deref().unwrap_or_default();
+    let mods_in_cluster = crate::game::uses_cluster_mods_folder(
+        cluster.mc_loader,
+        cluster.mc_loader_version.as_deref(),
+        custom_args,
+    );
+    sync_cluster_cosmetics_with_layout(state, cluster_id, account, mods_in_cluster).await
+}
+
+/// Syncs client-side skin/cape files and installs CustomSkinLoader into the exact `mods` folder loaded by the cluster.
+pub async fn sync_cluster_cosmetics_with_layout(
+    state: &LauncherState,
+    cluster_id: i64,
+    account: &MinecraftAccount,
+    mods_in_cluster: bool,
+) -> LauncherResult<()> {
+    let cluster = state.clusters.get(cluster_id).await?;
     let game_dir = cluster.game_dir()?;
+    let cluster_mods_dir = paths::cluster_mods_dir(&cluster.folder_name)?;
+    let shared_mods_dir = game_dir.join("mods");
+    let target_mods_dir = if mods_in_cluster {
+        &cluster_mods_dir
+    } else {
+        &shared_mods_dir
+    };
+
     let root = skins_root()?;
     let key = normalize_account_key(&account.id.to_string());
     let skins_state = load_state_at(&root).await?;
@@ -622,15 +659,22 @@ pub async fn sync_cluster_cosmetics(
     };
 
     let active = skin_bytes.is_some() || cape_bytes.is_some();
+    if mods_in_cluster && shared_mods_dir != *target_mods_dir {
+        let stale_shared = shared_mods_dir.join(CSL_JAR_NAME);
+        if stale_shared.exists() {
+            let _ = polyio::remove_file(&stale_shared).await;
+        }
+    }
+
     if active {
-        if let Some(cached_jar) = ensure_csl_cached(state).await? {
-            if matches!(
-                cluster.mc_loader,
-                GameLoader::Fabric | GameLoader::Forge | GameLoader::NeoForge | GameLoader::Quilt
-            ) {
-                let mods_dir = game_dir.join("mods");
-                polyio::create_dir_all(&mods_dir).await?;
-                let dest_jar = mods_dir.join(CSL_JAR_NAME);
+        if matches!(
+            cluster.mc_loader,
+            GameLoader::Fabric | GameLoader::Forge | GameLoader::NeoForge | GameLoader::Quilt
+        ) && !has_other_csl_jar(target_mods_dir).await
+        {
+            if let Some(cached_jar) = ensure_csl_cached(state).await? {
+                polyio::create_dir_all(target_mods_dir).await?;
+                let dest_jar = target_mods_dir.join(CSL_JAR_NAME);
                 if !oneclient_net::matches_on_disk(&dest_jar, CSL_JAR_SHA1).await {
                     let bytes = polyio::read(&cached_jar).await?;
                     polyio::write_atomic(&dest_jar, &bytes).await?;
@@ -640,6 +684,9 @@ pub async fn sync_cluster_cosmetics(
                 polyio::write_atomic(&marker_dir.join(CSL_MANAGED_MARKER), b"amc").await?;
             }
         }
+    } else if game_dir.join("CustomSkinLoader").join(CSL_MANAGED_MARKER).exists() {
+        let _ = polyio::remove_file(&target_mods_dir.join(CSL_JAR_NAME)).await;
+        let _ = polyio::remove_file(&shared_mods_dir.join(CSL_JAR_NAME)).await;
     }
 
     apply_csl_files_at(
@@ -651,6 +698,24 @@ pub async fn sync_cluster_cosmetics(
         cape_bytes.as_deref(),
     )
     .await
+}
+
+async fn has_other_csl_jar(mods_dir: &Path) -> bool {
+    let Ok(mut entries) = polyio::read_dir(mods_dir).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let lower = name.to_ascii_lowercase();
+        if name.as_ref() != CSL_JAR_NAME
+            && lower.contains("customskinloader")
+            && lower.ends_with(".jar")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn ensure_csl_cached(state: &LauncherState) -> LauncherResult<Option<PathBuf>> {
@@ -731,6 +796,7 @@ async fn apply_csl_files_at(
         "enableDynamicSkull": true,
         "enableTransparentSkin": true,
         "enableCape": true,
+        "forceLoadAllTextures": true,
         "enableLocalProfileCache": false,
         "forceDisableCache": true,
         "cacheExpiry": 1,
@@ -835,11 +901,17 @@ mod tests {
         .unwrap();
         assert!(cfg.contains("\"type\": \"Legacy\""));
         assert!(cfg.contains("\"model\": \"slim\""));
+        assert!(cfg.contains("\"forceLoadAllTextures\": true"));
 
         apply_csl_files_at(dir.path(), "Steve", None, None)
             .await
             .unwrap();
         assert!(!dir.path().join("CustomSkinLoader/LocalSkin/skins/Steve.png").exists());
         assert!(!dir.path().join("CustomSkinLoader/LocalSkin/capes/Steve.png").exists());
+        assert!(!is_managed_csl_mod(dir.path(), CSL_JAR_NAME));
+
+        std::fs::write(dir.path().join("CustomSkinLoader").join(CSL_MANAGED_MARKER), b"amc").unwrap();
+        assert!(is_managed_csl_mod(dir.path(), CSL_JAR_NAME));
+        assert!(!is_managed_csl_mod(dir.path(), "other.jar"));
     }
 }

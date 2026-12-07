@@ -481,7 +481,10 @@ pub(crate) fn run_action(
             dispatch.open_cluster_update(summaries.clone());
         }
         NotificationActionKind::OpenUrl(url)
-            if Some(url.as_str()) == crate::constants::RELEASES_URL =>
+            if crate::constants::RELEASES_URL.is_some_and(|base| {
+                let base = base.trim_end_matches('/');
+                url == base || url.starts_with(&format!("{base}/"))
+            }) =>
         {
             crate::platform::open_url(url);
         }

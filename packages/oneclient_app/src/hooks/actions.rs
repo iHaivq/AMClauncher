@@ -2985,11 +2985,6 @@ async fn launch(actions: &Actions, cluster_id: ClusterId, extra_jvm_arg: Option<
     }
 
     off_ui(async move {
-        if let Err(err) =
-            oneclient_core::skins::sync_cluster_cosmetics(&state, cluster_id, &account).await
-        {
-            tracing::warn!(cluster_id, error = %err, "client-side skin/cape sync failed");
-        }
         let extra = extra_jvm_arg.as_deref();
         if let Err(err) = oneclient_core::launch_cluster_with(
             &state,
