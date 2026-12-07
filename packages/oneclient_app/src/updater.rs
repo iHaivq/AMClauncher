@@ -388,6 +388,27 @@ fn parse_stage_suffix(raw: &str) -> Option<(PreStage, u32)> {
     None
 }
 
+fn split_stage_prefix(raw: &str) -> Option<(PreStage, &str)> {
+    if let Some((stage_raw, ver_raw)) = raw.split_once(['-', '.'])
+        && let Some(stage) = PreStage::parse(stage_raw)
+        && ver_raw.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        return Some((stage, ver_raw));
+    }
+    for (prefix, stage) in [
+        ("alpha", PreStage::Alpha),
+        ("beta", PreStage::Beta),
+        ("rc", PreStage::Rc),
+    ] {
+        if let Some(rest) = raw.strip_prefix(prefix)
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return Some((stage, rest));
+        }
+    }
+    None
+}
+
 fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
     let mut s = raw.trim().to_ascii_lowercase();
     for prefix in ["amc-launcher-", "amc-", "release-", "v"] {
@@ -397,10 +418,7 @@ fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
         }
     }
 
-    if let Some((stage_raw, ver_raw)) = s.split_once(['-', '.'])
-        && let Some(stage) = PreStage::parse(stage_raw)
-        && ver_raw.chars().next().is_some_and(|c| c.is_ascii_digit())
-    {
+    if let Some((stage, ver_raw)) = split_stage_prefix(&s) {
         let (ver_main, pre_num) = if let Some((num_part, suffix)) = ver_raw.split_once('-') {
             let n = suffix.parse::<u32>().unwrap_or(0);
             (num_part, n)
@@ -435,7 +453,7 @@ fn current_release_version() -> ReleaseVersion {
         .or_else(|| parse_release_version(env!("CARGO_PKG_VERSION")))
         .unwrap_or(ReleaseVersion {
             major: 0,
-            minor: 7,
+            minor: 8,
             patch: 0,
             pre: Some((PreStage::Beta, 0)),
         })
@@ -929,13 +947,18 @@ mod tests {
         let beta06 = parse_release_version("beta-0.6").unwrap();
         let beta071 = parse_release_version("beta-0.7.1").unwrap();
         let beta08 = parse_release_version("beta-0.8").unwrap();
+        let beta08_compact = parse_release_version("beta0.8").unwrap();
+        let pkg08 = parse_release_version("0.8.0-beta").unwrap();
         let stable07 = parse_release_version("v0.7.0").unwrap();
         let stable08 = parse_release_version("0.8.0").unwrap();
 
         assert_eq!(beta07, pkg07);
+        assert_eq!(beta08, beta08_compact);
+        assert_eq!(beta08_compact, pkg08);
         assert!(beta06 < beta07);
         assert!(beta071 > beta07);
         assert!(beta08 > beta071);
+        assert!(beta08_compact > beta07);
         assert!(stable07 > beta07);
         assert!(stable08 > stable07);
         assert!(parse_release_version("not-a-version").is_none());

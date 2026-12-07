@@ -16,11 +16,23 @@ pub const DISCORD_CLIENT_ID: &str = match option_env!("AMC_DISCORD_CLIENT_ID") {
 
 #[must_use]
 pub fn resolve_microsoft_client_id() -> Option<String> {
-    std::env::var("AMC_MICROSOFT_CLIENT_ID")
+    resolve_env_or_default("AMC_MICROSOFT_CLIENT_ID", MICROSOFT_CLIENT_ID)
+}
+
+#[must_use]
+pub fn resolve_discord_client_id() -> Option<String> {
+    resolve_env_or_default("AMC_DISCORD_CLIENT_ID", DISCORD_CLIENT_ID)
+}
+
+fn resolve_env_or_default(env_key: &str, default: &str) -> Option<String> {
+    std::env::var(env_key)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| (!MICROSOFT_CLIENT_ID.trim().is_empty()).then(|| MICROSOFT_CLIENT_ID.to_string()))
+        .or_else(|| {
+            let trimmed = default.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
 }
 
 pub const MODRINTH_API_URL: &str = "https://api.modrinth.com";
@@ -37,14 +49,17 @@ pub const PRIVACY_URL: &str = "https://polyfrost.org/legal/privacy";
 pub const CRASH_DATA_URL: &str =
     "https://raw.githubusercontent.com/Polyfrost/CrashData/refs/heads/main/crashes.json";
 
+pub const GITHUB_REPO_URL: &str = "https://github.com/iHaivq/AMClauncher";
+pub const DISCORD_RPC_ICON_URL: &str =
+    "https://raw.githubusercontent.com/iHaivq/AMClauncher/main/packages/oneclient_app/icons/512x512.png";
 pub const DISCORD_URL: &str = "https://discord.gg/xBegeUGEx2";
 
-pub const RELEASE_VERSION: &str = "beta-0.7";
+pub const RELEASE_VERSION: &str = "beta0.8";
 
 pub const SENTRY_DSN: Option<&str> = option_env!("AMC_SENTRY_DSN");
 
 pub const LAUNCHER_LABEL: &str = concat!(
-    "AMC Launcher beta-0.7",
+    "AMC Launcher beta0.8",
     cfg_select! {
         debug_assertions => " (debug)",
         _ => " (release)"

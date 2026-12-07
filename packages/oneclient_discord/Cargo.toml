@@ -1,6 +1,6 @@
 [package]
 name = "oneclient_discord"
-description = "Discord rich presence for OneClient"
+description = "Discord rich presence for AMC Launcher"
 version.workspace = true
 license.workspace = true
 edition.workspace = true
@@ -22,4 +22,5 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tracing-subscriber.workspace = true

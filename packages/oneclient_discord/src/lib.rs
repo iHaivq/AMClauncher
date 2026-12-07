@@ -1,16 +1,22 @@
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use discord_rich_presence::activity::{Activity, Assets, Timestamps};
+use discord_rich_presence::activity::{
+    Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
+};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 
-use oneclient_common::constants::DISCORD_CLIENT_ID;
+use oneclient_common::constants::{
+    DISCORD_RPC_ICON_URL, DISCORD_URL, GITHUB_REPO_URL, resolve_discord_client_id,
+};
 
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(60);
 
 const IDLE_POLL: Duration = Duration::from_secs(3600);
 
-const LARGE_IMAGE: &str = "amc_launcher_logo";
+const APP_NAME: &str = "AMC Launcher";
+const DEFAULT_PLAYING_DETAILS: &str = "AMC Launcher • Minecraft";
+const DEFAULT_DISCORD_BUTTON: &str = "Discord Support";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcStrings {
@@ -24,10 +30,10 @@ pub struct RpcStrings {
 impl Default for RpcStrings {
     fn default() -> Self {
         Self {
-            idle_details: "Idle".into(),
-            playing_details: "Playing Minecraft".into(),
+            idle_details: APP_NAME.into(),
+            playing_details: DEFAULT_PLAYING_DETAILS.into(),
             idle_state: "In the launcher".into(),
-            website_button: "Website".into(),
+            website_button: DEFAULT_DISCORD_BUTTON.into(),
         }
     }
 }
@@ -90,7 +96,7 @@ impl DiscordRpc {
 }
 
 struct Worker {
-    client: DiscordIpcClient,
+    client: Option<DiscordIpcClient>,
     enabled: bool,
     connected: bool,
     ever_connected: bool,
@@ -103,7 +109,7 @@ struct Worker {
 impl Worker {
     fn new(enabled: bool) -> Self {
         Self {
-            client: DiscordIpcClient::new(DISCORD_CLIENT_ID),
+            client: resolve_discord_client_id().map(|id| DiscordIpcClient::new(&id)),
             enabled,
             connected: false,
             ever_connected: false,
@@ -179,41 +185,42 @@ impl Worker {
             return;
         }
 
-        let details = match &self.presence {
-            Presence::Idle => self.strings.idle_details.as_str(),
-            Presence::Playing { .. } => self.strings.playing_details.as_str(),
-        };
+        let state_buf;
         let state = match &self.presence {
-            Presence::Idle => self.strings.idle_state.clone(),
+            Presence::Idle => {
+                let idle = self.strings.idle_state.trim();
+                if idle.is_empty() {
+                    "In the launcher"
+                } else {
+                    idle
+                }
+            }
             Presence::Playing {
                 cluster,
                 mc_version,
-            } => format!("{cluster} ({mc_version})"),
+            } => {
+                state_buf = format!("{cluster} ({mc_version})");
+                state_buf.as_str()
+            }
         };
+        let activity = build_activity(&self.presence, &self.strings, state, self.presence_since);
 
-        let activity = Activity::new()
-            .details(details)
-            .state(&state)
-            .timestamps(Timestamps::new().start(self.presence_since))
-            .assets(
-                Assets::new()
-                    .large_image(LARGE_IMAGE)
-                    .large_text("AMC Launcher"),
-            );
-
-        if let Err(err) = self.client.set_activity(activity) {
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        if let Err(err) = client.set_activity(activity) {
             tracing::warn!("Discord RPC set_activity failed: {err}");
             self.drop_connection();
         }
     }
 
     fn ensure_connected(&mut self) -> bool {
-        if DISCORD_CLIENT_ID.trim().is_empty() {
-            return false;
-        }
         if self.connected {
             return true;
         }
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
 
         if Instant::now() < self.next_attempt {
             return false;
@@ -221,9 +228,9 @@ impl Worker {
         self.next_attempt = Instant::now() + RECONNECT_BACKOFF;
 
         let result = if self.ever_connected {
-            self.client.reconnect()
+            client.reconnect()
         } else {
-            self.client.connect()
+            client.connect()
         };
 
         match result {
@@ -250,8 +257,115 @@ impl Worker {
             return;
         }
 
-        let _ = self.client.clear_activity();
-        let _ = self.client.close();
+        if let Some(client) = self.client.as_mut() {
+            let _ = client.clear_activity();
+            let _ = client.close();
+        }
         self.connected = false;
+    }
+}
+
+fn branded_details<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_lowercase().contains("amc") {
+        trimmed
+    } else {
+        fallback
+    }
+}
+
+fn discord_button_label(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("website")
+        || trimmed.chars().count() > 32
+    {
+        DEFAULT_DISCORD_BUTTON
+    } else {
+        trimmed
+    }
+}
+
+fn build_activity<'a>(
+    presence: &Presence,
+    strings: &'a RpcStrings,
+    state: &'a str,
+    presence_since: i64,
+) -> Activity<'a> {
+    let details = match presence {
+        Presence::Idle => branded_details(&strings.idle_details, APP_NAME),
+        Presence::Playing { .. } => branded_details(&strings.playing_details, DEFAULT_PLAYING_DETAILS),
+    };
+    let button_label = discord_button_label(&strings.website_button);
+
+    Activity::new()
+        .name(APP_NAME)
+        .activity_type(ActivityType::Playing)
+        .status_display_type(StatusDisplayType::Details)
+        .details(details)
+        .details_url(GITHUB_REPO_URL)
+        .state(state)
+        .timestamps(Timestamps::new().start(presence_since))
+        .assets(
+            Assets::new()
+                .large_image(DISCORD_RPC_ICON_URL)
+                .large_text(APP_NAME)
+                .large_url(GITHUB_REPO_URL),
+        )
+        .buttons(vec![
+            Button::new(button_label, DISCORD_URL),
+            Button::new("GitHub", GITHUB_REPO_URL),
+        ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_activity_brands_amc_launcher_and_icon_url() {
+        let strings = RpcStrings::default();
+        let activity = build_activity(&Presence::Idle, &strings, &strings.idle_state, 1_700_000_000);
+        let json = serde_json::to_value(activity).expect("activity serializes cleanly");
+
+        assert_eq!(json["name"], "AMC Launcher");
+        assert_eq!(json["type"], 0);
+        assert_eq!(json["status_display_type"], 2);
+        assert_eq!(json["details"], "AMC Launcher");
+        assert_eq!(json["state"], "In the launcher");
+        assert_eq!(json["assets"]["large_image"], DISCORD_RPC_ICON_URL);
+        assert_eq!(json["assets"]["large_text"], "AMC Launcher");
+        assert_eq!(json["buttons"][0]["label"], "Discord Support");
+        assert_eq!(json["buttons"][0]["url"], DISCORD_URL);
+        assert_eq!(json["buttons"][1]["label"], "GitHub");
+        assert_eq!(json["buttons"][1]["url"], GITHUB_REPO_URL);
+    }
+
+    #[test]
+    fn stale_upstream_strings_still_show_amc_launcher_branding() {
+        let strings = RpcStrings {
+            idle_details: "Idle".into(),
+            playing_details: "Playing Minecraft".into(),
+            idle_state: "In the launcher".into(),
+            website_button: "Website".into(),
+        };
+        let idle = build_activity(&Presence::Idle, &strings, &strings.idle_state, 10);
+        let idle_json = serde_json::to_value(idle).unwrap();
+        assert_eq!(idle_json["details"], "AMC Launcher");
+        assert_eq!(idle_json["buttons"][0]["label"], "Discord Support");
+
+        let playing = build_activity(
+            &Presence::Playing {
+                cluster: "PvP".into(),
+                mc_version: "1.21.11".into(),
+            },
+            &strings,
+            "PvP (1.21.11)",
+            20,
+        );
+        let playing_json = serde_json::to_value(playing).unwrap();
+        assert_eq!(playing_json["name"], "AMC Launcher");
+        assert_eq!(playing_json["details"], "AMC Launcher • Minecraft");
+        assert_eq!(playing_json["state"], "PvP (1.21.11)");
     }
 }
