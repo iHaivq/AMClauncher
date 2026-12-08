@@ -249,11 +249,16 @@ impl EventPump {
                 notifications,
                 inbox,
                 prompt,
+                prompt_queue,
                 ..
             } = &mut **guard;
             for event in engine_events {
                 if let (_timers, Some(pending)) = notifications.dispatch(inbox, event) {
-                    *prompt = Some(pending);
+                    if prompt.is_none() {
+                        *prompt = Some(pending);
+                    } else {
+                        prompt_queue.push_back(pending);
+                    }
                 }
             }
         }

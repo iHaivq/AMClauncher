@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use cargo_packager_updater::{Config, Error, Update, UpdaterBuilder, WindowsConfig, check_update};
 use oneclient_common::constants::RELEASE_VERSION;
@@ -25,20 +26,51 @@ pub enum UpdateCheckOutcome {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableUpdate {
+    pub version: String,
+    pub url: String,
+}
+
+static AVAILABLE_UPDATE: Mutex<Option<AvailableUpdate>> = Mutex::new(None);
+
+pub fn available_update() -> Option<AvailableUpdate> {
+    AVAILABLE_UPDATE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+fn set_available_update(update: Option<AvailableUpdate>) {
+    if let Ok(mut guard) = AVAILABLE_UPDATE.lock() {
+        *guard = update;
+    }
+}
+
 enum UpdateAnswer {
     Install,
 }
 
-fn update_prompt(version: &str) -> Prompt<UpdateAnswer> {
-    Prompt::new(
-        t("oneclient.updater.available.title"),
-        tf("oneclient.updater.prompt.body", &[&version]),
-    )
-    .option(
-        Choice::primary(UPDATE_CHOICE_INSTALL, t("oneclient.updater.prompt.install")),
-        UpdateAnswer::Install,
-    )
-    .dismiss(t("oneclient.updater.prompt.not_now"))
+fn update_prompt(version: &str, self_install: bool) -> Prompt<UpdateAnswer> {
+    let body = if self_install {
+        tf("oneclient.updater.prompt.body", &[&version])
+    } else {
+        format!(
+            "AMC Launcher {version} is available (you are currently on {RELEASE_VERSION}). Open the GitHub release page to download it now?"
+        )
+    };
+    let install_label = if self_install {
+        t("oneclient.updater.prompt.install").to_string()
+    } else {
+        t("oneclient.common.download").to_string()
+    };
+
+    Prompt::new(t("oneclient.updater.available.title"), body)
+        .option(
+            Choice::primary(UPDATE_CHOICE_INSTALL, install_label),
+            UpdateAnswer::Install,
+        )
+        .dismiss(t("oneclient.updater.prompt.not_now"))
 }
 
 pub fn cleanup_old_executable() {
@@ -93,7 +125,7 @@ async fn run_simulated_update() -> anyhow::Result<()> {
 
     let events = crate::launcher::state()?.services.events.clone();
 
-    if events.ask(update_prompt(FAKE_VERSION)).await?.is_none() {
+    if events.ask(update_prompt(FAKE_VERSION, true)).await?.is_none() {
         tracing::info!("user declined simulated update");
         return Ok(());
     }
@@ -149,17 +181,26 @@ async fn run_check(
         tracing::info!("update available: {version}");
 
         if !can_self_update_packager() {
-            tracing::info!("install is not self-updatable (non-AppImage Linux); notifying only");
-            notify_manual_update(&events, &version, RELEASES_URL);
+            tracing::info!("install is not self-updatable (non-AppImage Linux); prompting manual update");
+            let releases_url = RELEASES_URL
+                .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
+                .to_string();
+            set_available_update(Some(AvailableUpdate {
+                version: version.clone(),
+                url: releases_url.clone(),
+            }));
+            if events.ask(update_prompt(&version, false)).await?.is_some() {
+                crate::platform::open_url(&releases_url);
+            } else {
+                notify_manual_update(&events, &version, Some(&releases_url));
+            }
             return Ok(UpdateCheckOutcome::Available {
                 version,
-                url: RELEASES_URL
-                    .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
-                    .to_string(),
+                url: releases_url,
             });
         }
 
-        if !auto_install && events.ask(update_prompt(&version)).await?.is_none() {
+        if !auto_install && events.ask(update_prompt(&version, true)).await?.is_none() {
             tracing::info!("user postponed the update");
             return Ok(UpdateCheckOutcome::Available {
                 version,
@@ -388,40 +429,83 @@ fn parse_stage_suffix(raw: &str) -> Option<(PreStage, u32)> {
     None
 }
 
+fn strip_known_prefixes(raw: &str) -> String {
+    let lower = raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace("[release]", " ")
+        .replace("(release)", " ")
+        .replace("[latest]", " ")
+        .replace("(latest)", " ");
+    let mut view = lower.trim_start();
+    loop {
+        if let Some(next) = [
+            "amc launcher ",
+            "amc-launcher-",
+            "amc-launcher ",
+            "amc-",
+            "amc ",
+            "release-",
+            "release ",
+            "version-",
+            "version ",
+            "ver-",
+            "ver ",
+        ]
+        .iter()
+        .find_map(|p| view.strip_prefix(p))
+        {
+            view = next.trim_start();
+            continue;
+        }
+        if let Some(next) = view.strip_prefix('v')
+            && next.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            view = next;
+            continue;
+        }
+        break;
+    }
+    let mut cleaned = view.trim().to_string();
+    for suffix in ["-release", " release", "-latest", " latest"] {
+        if let Some(rest) = cleaned.strip_suffix(suffix) {
+            cleaned = rest.trim().to_string();
+        }
+    }
+    cleaned
+}
+
 fn split_stage_prefix(raw: &str) -> Option<(PreStage, &str)> {
-    if let Some((stage_raw, ver_raw)) = raw.split_once(['-', '.'])
-        && let Some(stage) = PreStage::parse(stage_raw)
-        && ver_raw.chars().next().is_some_and(|c| c.is_ascii_digit())
+    if let Some((stage_raw, ver_raw)) = raw.split_once(['-', '.', ' '])
+        && let Some(stage) = PreStage::parse(stage_raw.trim())
     {
-        return Some((stage, ver_raw));
+        let ver_trimmed = ver_raw.trim_start();
+        if ver_trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return Some((stage, ver_trimmed));
+        }
     }
     for (prefix, stage) in [
         ("alpha", PreStage::Alpha),
         ("beta", PreStage::Beta),
         ("rc", PreStage::Rc),
     ] {
-        if let Some(rest) = raw.strip_prefix(prefix)
-            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
-        {
-            return Some((stage, rest));
+        if let Some(rest) = raw.strip_prefix(prefix) {
+            let trimmed = rest.trim_start();
+            if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return Some((stage, trimmed));
+            }
         }
     }
     None
 }
 
 fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
-    let mut s = raw.trim().to_ascii_lowercase();
-    for prefix in ["amc-launcher-", "amc-", "release-", "v"] {
-        if let Some(stripped) = s.strip_prefix(prefix) {
-            s = stripped.to_string();
-            break;
-        }
-    }
+    let s = strip_known_prefixes(raw);
 
     if let Some((stage, ver_raw)) = split_stage_prefix(&s) {
-        let (ver_main, pre_num) = if let Some((num_part, suffix)) = ver_raw.split_once('-') {
-            let n = suffix.parse::<u32>().unwrap_or(0);
-            (num_part, n)
+        let (ver_main, pre_num) = if let Some((num_part, suffix)) = ver_raw.split_once(['-', ' ']) {
+            let n = suffix.trim().parse::<u32>().unwrap_or(0);
+            (num_part.trim(), n)
         } else {
             (ver_raw, 0)
         };
@@ -434,8 +518,8 @@ fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
         });
     }
 
-    let (num_part, pre) = if let Some((left, right)) = s.split_once('-') {
-        (left, parse_stage_suffix(right))
+    let (num_part, pre) = if let Some((left, right)) = s.split_once(['-', ' ']) {
+        (left.trim(), parse_stage_suffix(right))
     } else {
         (s.as_str(), None)
     };
@@ -452,10 +536,10 @@ fn current_release_version() -> ReleaseVersion {
     parse_release_version(RELEASE_VERSION)
         .or_else(|| parse_release_version(env!("CARGO_PKG_VERSION")))
         .unwrap_or(ReleaseVersion {
-            major: 0,
-            minor: 8,
+            major: 1,
+            minor: 0,
             patch: 0,
-            pre: Some((PreStage::Beta, 0)),
+            pre: None,
         })
 }
 
@@ -555,16 +639,181 @@ fn github_api_url() -> String {
         .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string())
 }
 
+fn has_custom_api_override() -> bool {
+    std::env::var_os("AMC_GITHUB_RELEASES_API")
+        .is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+}
+
+fn releases_base_url() -> &'static str {
+    RELEASES_URL
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
+        .trim_end_matches('/')
+}
+
+async fn get_text(client: &RequestClient, url: &str) -> anyhow::Result<(String, String)> {
+    Ok(client.get_text(url).await?)
+}
+
+fn parse_latest_tag_from_url(final_url: &str) -> Option<String> {
+    let (_, after) = final_url.split_once("/releases/tag/")?;
+    let tag = after.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+fn parse_atom_releases(xml: &str, releases_base: &str) -> Vec<GithubRelease> {
+    let mut out = Vec::new();
+    for entry in xml.split("<entry>").skip(1) {
+        let Some((body, _)) = entry.split_once("</entry>") else {
+            continue;
+        };
+        let tag_name = body
+            .split("/releases/tag/")
+            .nth(1)
+            .and_then(|s| s.split(['"', '\'', '<', '?', '#']).next())
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let name = body
+            .split("<title>")
+            .nth(1)
+            .and_then(|s| s.split_once("</title>").map(|(t, _)| t))
+            .map(|t| {
+                t.replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .trim()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        if tag_name.is_empty() && name.is_empty() {
+            continue;
+        }
+        let html_url = if tag_name.is_empty() {
+            releases_base.to_string()
+        } else {
+            format!("{releases_base}/tag/{tag_name}")
+        };
+        out.push(GithubRelease {
+            tag_name,
+            name,
+            html_url,
+            draft: false,
+            assets: Vec::new(),
+        });
+    }
+    out
+}
+
+fn parse_expanded_assets(html: &str) -> Vec<GithubAsset> {
+    let mut assets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for part in html.split("href=\"").skip(1) {
+        let Some((href, _)) = part.split_once('"') else {
+            continue;
+        };
+        if !href.contains("/releases/download/") {
+            continue;
+        }
+        let full_url = if href.starts_with("https://") {
+            href.to_string()
+        } else if href.starts_with('/') {
+            format!("https://github.com{href}")
+        } else {
+            continue;
+        };
+        if !is_allowed_github_url(&full_url) || !seen.insert(full_url.clone()) {
+            continue;
+        }
+        let name = full_url
+            .rsplit('/')
+            .next()
+            .and_then(|s| s.split(['?', '#']).next())
+            .unwrap_or_default()
+            .replace("%20", " ")
+            .replace('+', " ");
+        if name.is_empty() {
+            continue;
+        }
+        assets.push(GithubAsset {
+            name,
+            browser_download_url: full_url,
+            size: 0,
+            digest: None,
+        });
+    }
+    assets
+}
+
+async fn fetch_github_releases_web(
+    client: &RequestClient,
+    releases_base: &str,
+    current: &ReleaseVersion,
+) -> anyhow::Result<Vec<GithubRelease>> {
+    let mut candidates = Vec::new();
+
+    if let Ok((final_url, _)) = get_text(client, &format!("{releases_base}/latest")).await
+        && let Some(tag) = parse_latest_tag_from_url(&final_url)
+    {
+        candidates.push(GithubRelease {
+            tag_name: tag,
+            name: String::new(),
+            html_url: final_url,
+            draft: false,
+            assets: Vec::new(),
+        });
+    }
+
+    if let Ok((_, atom)) = get_text(client, &format!("{releases_base}.atom")).await {
+        for rel in parse_atom_releases(&atom, releases_base) {
+            if !candidates.iter().any(|c| c.tag_name == rel.tag_name) {
+                candidates.push(rel);
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        anyhow::bail!("could not load GitHub releases via API or web fallback");
+    }
+
+    // Populate downloadable assets for the highest candidate version so self-update works even when REST API is rate-limited.
+    let best_idx = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, rel)| {
+            let parsed = parse_release_version(&rel.tag_name)
+                .or_else(|| parse_release_version(&rel.name))?;
+            (parsed > *current).then_some((i, parsed))
+        })
+        .max_by(|(_, a), (_, b)| a.cmp(b))
+        .map(|(i, _)| i);
+
+    if let Some(i) = best_idx
+        && !candidates[i].tag_name.is_empty()
+        && let Ok(mut expanded_url) = url::Url::parse(&format!("{releases_base}/expanded_assets"))
+    {
+        if let Ok(mut segs) = expanded_url.path_segments_mut() {
+            segs.push(&candidates[i].tag_name);
+        }
+        if let Ok((_, html)) = get_text(client, expanded_url.as_str()).await {
+            candidates[i].assets = parse_expanded_assets(&html);
+        }
+    }
+
+    Ok(candidates)
+}
+
 async fn check_github_updates(
     auto_install: bool,
-    manual: bool,
+    _manual: bool,
     events: EventBus,
 ) -> anyhow::Result<UpdateCheckOutcome> {
     let client = requester_for_update()?;
     let api_url = github_api_url();
+    let current = current_release_version();
     tracing::info!(url = %api_url, current = RELEASE_VERSION, "checking GitHub releases for updates");
 
-    let releases: Vec<GithubRelease> = client
+    let api_result: Result<Vec<GithubRelease>, _> = client
         .get_json(
             &api_url,
             &[
@@ -572,10 +821,35 @@ async fn check_github_updates(
                 ("X-GitHub-Api-Version", "2022-11-28"),
             ],
         )
-        .await?;
+        .await;
 
-    let current = current_release_version();
+    let releases = match api_result {
+        Ok(list)
+            if select_github_release(&list, &current).is_some() || has_custom_api_override() =>
+        {
+            list
+        }
+        Ok(list) => {
+            let base = releases_base_url();
+            match fetch_github_releases_web(&client, base, &current).await {
+                Ok(web_list) if select_github_release(&web_list, &current).is_some() => web_list,
+                _ => list,
+            }
+        }
+        Err(api_err) => {
+            if has_custom_api_override() {
+                return Err(api_err.into());
+            }
+            let base = releases_base_url();
+            tracing::warn!(error = %api_err, "GitHub REST API unavailable; trying GitHub web fallback");
+            fetch_github_releases_web(&client, base, &current)
+                .await
+                .map_err(|_| anyhow::anyhow!(api_err))?
+        }
+    };
+
     let Some((release, _parsed)) = select_github_release(&releases, &current) else {
+        set_available_update(None);
         tracing::info!(current = RELEASE_VERSION, "no newer GitHub release available");
         return Ok(UpdateCheckOutcome::UpToDate(RELEASE_VERSION.to_string()));
     };
@@ -588,11 +862,13 @@ async fn check_github_updates(
     let page_url = if is_allowed_github_url(&release.html_url) {
         release.html_url.clone()
     } else {
-        RELEASES_URL
-            .unwrap_or("https://github.com/iHaivq/AMClauncher/releases")
-            .to_string()
+        releases_base_url().to_string()
     };
 
+    set_available_update(Some(AvailableUpdate {
+        version: version.clone(),
+        url: page_url.clone(),
+    }));
     tracing::info!(latest = %version, current = RELEASE_VERSION, "GitHub update available");
 
     let target = HostTarget::native();
@@ -604,23 +880,34 @@ async fn check_github_updates(
         .flatten()
         .filter(|a| can_self_install_asset(target.os, &a.name, is_appimage));
 
-    let Some(asset) = self_install_asset else {
+    let can_self_install = self_install_asset.is_some();
+    if auto_install && let Some(asset) = self_install_asset {
+        if let Err(err) = download_and_install_github_asset(&client, &events, &version, asset).await {
+            tracing::warn!(%version, error = %err, "GitHub self-update failed; falling back to release notification");
+            notify_manual_update(&events, &version, Some(&page_url));
+            return Err(err);
+        }
+        return Ok(UpdateCheckOutcome::Downloaded { version });
+    }
+
+    if events.ask(update_prompt(&version, can_self_install)).await?.is_none() {
         notify_manual_update(&events, &version, Some(&page_url));
         return Ok(UpdateCheckOutcome::Available {
             version,
             url: page_url,
         });
-    };
+    }
 
-    if !auto_install && events.ask(update_prompt(&version)).await?.is_none() {
-        if manual {
-            notify_manual_update(&events, &version, Some(&page_url));
-        }
+    let Some(asset) = self_install_asset else {
+        let download_target = asset
+            .map(|a| a.browser_download_url.as_str())
+            .unwrap_or(&page_url);
+        crate::platform::open_url(download_target);
         return Ok(UpdateCheckOutcome::Available {
             version,
             url: page_url,
         });
-    }
+    };
 
     if let Err(err) = download_and_install_github_asset(&client, &events, &version, asset).await {
         tracing::warn!(%version, error = %err, "GitHub self-update failed; falling back to release notification");
@@ -948,20 +1235,53 @@ mod tests {
         let beta071 = parse_release_version("beta-0.7.1").unwrap();
         let beta08 = parse_release_version("beta-0.8").unwrap();
         let beta08_compact = parse_release_version("beta0.8").unwrap();
+        let beta08_spaced = parse_release_version("beta 0.8").unwrap();
+        let beta08_titled = parse_release_version("AMC Launcher beta 0.8").unwrap();
         let pkg08 = parse_release_version("0.8.0-beta").unwrap();
         let stable07 = parse_release_version("v0.7.0").unwrap();
         let stable08 = parse_release_version("0.8.0").unwrap();
+        let rel10 = parse_release_version("1.0").unwrap();
+        let rel10_bracket = parse_release_version("AMC Launcher 1.0 [release]").unwrap();
 
         assert_eq!(beta07, pkg07);
         assert_eq!(beta08, beta08_compact);
-        assert_eq!(beta08_compact, pkg08);
+        assert_eq!(beta08_compact, beta08_spaced);
+        assert_eq!(beta08_spaced, beta08_titled);
+        assert_eq!(beta08_titled, pkg08);
+        assert_eq!(rel10, rel10_bracket);
         assert!(beta06 < beta07);
         assert!(beta071 > beta07);
         assert!(beta08 > beta071);
         assert!(beta08_compact > beta07);
+        assert!(rel10 > beta08);
+        assert!(rel10 > stable08);
         assert!(stable07 > beta07);
         assert!(stable08 > stable07);
         assert!(parse_release_version("not-a-version").is_none());
+    }
+
+    #[test]
+    fn github_web_fallback_parses_latest_atom_and_assets() {
+        assert_eq!(
+            parse_latest_tag_from_url("https://github.com/iHaivq/AMClauncher/releases/tag/1.0"),
+            Some("1.0".to_string())
+        );
+        let atom = r#"
+<feed><entry>
+  <link href="https://github.com/iHaivq/AMClauncher/releases/tag/1.0"/>
+  <title>AMC Launcher 1.0</title>
+</entry></feed>"#;
+        let parsed = parse_atom_releases(atom, "https://github.com/iHaivq/AMClauncher/releases");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].tag_name, "1.0");
+        assert_eq!(parsed[0].name, "AMC Launcher 1.0");
+
+        let html = r#"
+<a href="/iHaivq/AMClauncher/releases/download/1.0/AMC-Launcher-1.0-windows-x86_64.zip">zip</a>
+<a href="/iHaivq/AMClauncher/releases/download/1.0/AMC.Launcher.exe">exe</a>"#;
+        let assets = parse_expanded_assets(html);
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[1].name, "AMC.Launcher.exe");
     }
 
     #[test]

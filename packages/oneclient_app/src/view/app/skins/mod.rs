@@ -5,6 +5,7 @@ use freya::elements::image::{ImageHandle, image};
 use freya::engine::prelude::{Paint, SkData, SkImage, SkRect, raster_n32_premul};
 use freya::prelude::*;
 use oneclient_auth::{AccountKind, MinecraftAccount};
+use oneclient_core::settings::ViewLayout;
 use oneclient_core::skins::{
     AccountSkinSettings, ClientCapeKind, ClientSkinChoice, OFFICIAL_CAPES, OfficialCapePreset,
     SavedCapeEntry, SavedSkinEntry, clear_account_client_cape, delete_saved_cape,
@@ -19,25 +20,151 @@ use oneclient_mc::{
 use skia_safe::canvas::SrcRectConstraint;
 
 use crate::components::{
-    Avatar, Button, Icon, IconType, PlayerModel, ScrollArea, SwitchSide, TextInput, pill_switch,
+    Button, Dropdown, FilterMenu, FilterOption, Icon, IconType, OverlayPopup, PlayerModel,
+    ScrollArea, Segment, SegmentedControl, TabBar, TabItem, TextInput, open_folder_button,
+    popup_surface, use_popup_intro,
 };
 use crate::hooks::{
     SetDefaultAccountKeys, invalidate_player_cosmetics_queries, loaded_image, settled_or_loading,
     try_accounts, try_default_account, use_account_full_profile, use_accounts, use_cached_image,
     use_current_account, use_local_account_cosmetics, use_set_default_account, use_skins_library,
+    use_view_state,
 };
 use crate::layout::SearchItem;
 use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
-use crate::ui::{border_all_color, centered_note};
+use crate::ui::{
+    border_all_color, centered_note, fixed_grid, grid_columns_for_width, window_logical_size,
+};
+
+const PAGE_PADDING: Gaps = Gaps::new(12., 28., 28., 28.);
+const COLUMN_GAP_PX: f32 = 24.;
+const CARD_GAP_PX: f32 = 12.;
+const ROW_GAP_PX: f32 = 8.;
+const CARD_HEIGHT_PX: f32 = 192.;
+const ROW_HEIGHT_PX: f32 = 64.;
+const MAX_CARD_WIDTH_PX: f32 = 280.;
+const MAX_ROW_WIDTH_PX: f32 = 520.;
+const SIDEBAR_WIDTH_PX: f32 = 360.;
+const COMPACT_SIDEBAR_WIDTH_PX: f32 = 300.;
+const COMPACT_BELOW_PX: f32 = 1000.;
+const INLINE_SEARCH_MIN_PX: f32 = 680.;
+const SEARCH_WIDTH_PX: f32 = 220.;
+const TOOLBAR_HEIGHT_PX: f32 = 44.;
+const PREVIEW_MAX_HEIGHT_PX: f32 = 280.;
+const PREVIEW_MIN_SIDEBAR_PX: f32 = 440.;
 
 const PREVIEW_YAW_FRONT: f32 = 0.45;
 const PREVIEW_YAW_BACK: f32 = 2.72;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SkinsTab {
+    All,
     Skins,
     Capes,
+}
+
+impl SkinsTab {
+    const ALL: [SkinsTab; 3] = [SkinsTab::All, SkinsTab::Skins, SkinsTab::Capes];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Skins => "Skins",
+            Self::Capes => "Capes",
+        }
+    }
+
+    fn shows_skins(self) -> bool {
+        matches!(self, Self::All | Self::Skins)
+    }
+
+    fn shows_capes(self) -> bool {
+        matches!(self, Self::All | Self::Capes)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceFilter {
+    All,
+    Mojang,
+    Uploaded,
+    Official,
+}
+
+impl SourceFilter {
+    const ALL: [SourceFilter; 4] = [
+        SourceFilter::All,
+        SourceFilter::Mojang,
+        SourceFilter::Uploaded,
+        SourceFilter::Official,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All sources",
+            Self::Mojang => "Mojang Account",
+            Self::Uploaded => "Uploaded",
+            Self::Official => "Official Free",
+        }
+    }
+
+    fn matches(self, kind: Self) -> bool {
+        self == Self::All || self == kind
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VariantFilter {
+    All,
+    Classic,
+    Slim,
+}
+
+impl VariantFilter {
+    const ALL: [VariantFilter; 3] = [
+        VariantFilter::All,
+        VariantFilter::Classic,
+        VariantFilter::Slim,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All models",
+            Self::Classic => "Classic",
+            Self::Slim => "Slim",
+        }
+    }
+
+    fn matches(self, variant: &SkinVariant) -> bool {
+        match (self, variant) {
+            (Self::All, _) => true,
+            (Self::Classic, SkinVariant::Classic) => true,
+            (Self::Slim, SkinVariant::Slim) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadKind {
+    Skin,
+    Cape,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmStyle {
+    Classic,
+    Slim,
+}
+
+impl ArmStyle {
+    fn into_variant(self) -> SkinVariant {
+        match self {
+            Self::Classic => SkinVariant::Classic,
+            Self::Slim => SkinVariant::Slim,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,12 +230,19 @@ impl Component for Skins {
         let drop_guard = alive.clone();
         use_drop(move || drop_guard.mark_dropped());
 
-        let tab = use_state(|| SkinsTab::Skins);
-        let yaw = use_state(|| PREVIEW_YAW_FRONT);
+        let mut tab = use_state(|| SkinsTab::All);
+        let mut yaw = use_state(|| PREVIEW_YAW_FRONT);
+        let query = use_state(String::new);
+        let mut source_filter = use_state(|| SourceFilter::All);
+        let mut variant_filter = use_state(|| VariantFilter::All);
+        let layout = use_view_state("skins").layout;
+        let show_upload = use_state(|| None::<UploadKind>);
         let upload_name = use_state(String::new);
-        let variant = use_state(|| SkinVariant::Classic);
+        let arm_style = use_state(|| ArmStyle::Classic);
         let busy = use_state(|| false);
         let status = use_state(|| None::<StatusBanner>);
+        let mut body_width =
+            use_state(|| window_logical_size().width - PAGE_PADDING.left() - PAGE_PADDING.right());
 
         let active_account = try_default_account(&current_query);
         let accounts = try_accounts(&accounts_query).unwrap_or_default();
@@ -121,7 +255,7 @@ impl Component for Skins {
             None => (String::new(), false),
         };
 
-        // Call every top-level query hook unconditionally so first-frame account loading never shifts hook order.
+        // Keep query hooks unconditional across first-frame account loading.
         let profile_query = use_account_full_profile(uuid_str.clone(), is_live_microsoft);
         let local_query = use_local_account_cosmetics(uuid_str);
         let library_query = use_skins_library();
@@ -145,35 +279,158 @@ impl Component for Skins {
         let is_busy = *busy.read();
         let active_tab = *tab.read();
         let active_yaw = *yaw.read();
-        let chosen_variant = variant.read().clone();
-
+        let active_source = *source_filter.read();
+        let active_variant = *variant_filter.read();
+        let needle = query.read().trim().to_lowercase();
         let cosmetic_account = CosmeticAccount::from_account(&account);
+
+        let body_w = *body_width.read();
+        let sidebar_w = if body_w < COMPACT_BELOW_PX {
+            COMPACT_SIDEBAR_WIDTH_PX
+        } else {
+            SIDEBAR_WIDTH_PX
+        };
+        let main_w = (body_w - sidebar_w - COLUMN_GAP_PX).max(260.);
+        let grid = *layout.read() == ViewLayout::Grid;
+        let (columns, item_height, gap) = if grid {
+            (
+                grid_columns_for_width(main_w, MAX_CARD_WIDTH_PX, CARD_GAP_PX),
+                CARD_HEIGHT_PX,
+                CARD_GAP_PX,
+            )
+        } else {
+            (
+                grid_columns_for_width(main_w, MAX_ROW_WIDTH_PX, ROW_GAP_PX),
+                ROW_HEIGHT_PX,
+                ROW_GAP_PX,
+            )
+        };
+        let inline_search = main_w >= INLINE_SEARCH_MIN_PX;
+
+        let tabs = SkinsTab::ALL.map(|value| {
+            TabItem::new(value.label(), active_tab == value).on_press(move |_| {
+                tab.set(value);
+                match value {
+                    SkinsTab::Skins | SkinsTab::All => yaw.set(PREVIEW_YAW_FRONT),
+                    SkinsTab::Capes => yaw.set(PREVIEW_YAW_BACK),
+                }
+            })
+        });
+
+        let filters = rect()
+            .horizontal()
+            .spacing(8.)
+            .child(
+                FilterMenu::new(
+                    active_source != SourceFilter::All || active_variant != VariantFilter::All,
+                )
+                .section(
+                    "Source",
+                    SourceFilter::ALL.map(|opt| {
+                        FilterOption::new(opt.label(), active_source == opt, move |()| {
+                            source_filter.set(opt);
+                        })
+                    }),
+                )
+                .section(
+                    "Skin Model",
+                    VariantFilter::ALL.map(|opt| {
+                        FilterOption::new(opt.label(), active_variant == opt, move |()| {
+                            variant_filter.set(opt);
+                        })
+                    }),
+                ),
+            )
+            .child(layout_toggle(layout))
+            .into_element();
+
+        let catalog = build_catalog_sections(
+            &cosmetic_account,
+            profile_view.as_ref(),
+            &local_cosmetics.settings,
+            &library.saved_skins,
+            &library.saved_capes,
+            active_tab,
+            active_source,
+            active_variant,
+            &needle,
+            grid,
+            columns,
+            item_height,
+            gap,
+            is_busy,
+            busy,
+            status,
+            show_upload,
+        );
+
+        let upload_modal = (*show_upload.read()).map(|kind| {
+            UploadCosmeticModal {
+                kind,
+                uid: cosmetic_account.uid.clone(),
+                upload_name,
+                arm_style,
+                is_busy,
+                busy,
+                status,
+                show_upload,
+            }
+            .into_element()
+        });
 
         rect()
             .vertical()
             .width(Size::fill())
             .height(Size::fill())
-            .content(Content::Flex)
-            .padding(Gaps::new(20., 28., 24., 28.))
-            .spacing(16.)
-            .child(header_bar(
-                &account,
-                &accounts,
-                set_default,
-                active_tab,
-                tab,
-                yaw,
-            ))
-            .maybe_child(status_val.as_ref().map(status_banner))
+            .overflow(Overflow::Clip)
+            .padding(PAGE_PADDING)
             .child(
                 rect()
                     .horizontal()
                     .width(Size::fill())
-                    .height(Size::flex(1.0))
+                    .height(Size::fill())
                     .content(Content::Flex)
-                    .spacing(18.)
-                    .child(preview_panel(
-                        account.clone(),
+                    .spacing(COLUMN_GAP_PX)
+                    .on_sized(move |event: Event<SizedEventData>| {
+                        let width = event.data().area.width();
+                        if (width - *body_width.peek()).abs() > 0.5 {
+                            *body_width.write() = width;
+                        }
+                    })
+                    .child(
+                        rect()
+                            .vertical()
+                            .width(Size::flex(1.0))
+                            .height(Size::fill())
+                            .content(Content::Flex)
+                            .spacing(18.)
+                            .child(page_header(active_tab, is_busy, show_upload))
+                            .child(toolbar(tabs, query, inline_search.then(|| filters.clone())))
+                            .maybe_child((!inline_search).then(|| {
+                                rect()
+                                    .horizontal()
+                                    .width(Size::fill())
+                                    .content(Content::Flex)
+                                    .spacing(8.)
+                                    .child(search_input(query, Size::flex(1.)))
+                                    .child(filters)
+                                    .into_element()
+                            }))
+                            .maybe_child(status_val.as_ref().map(|b| status_banner(b, status)))
+                            .child(
+                                ScrollArea::new()
+                                    .width(Size::fill())
+                                    .height(Size::flex(1.0))
+                                    .scrollbar_gutter(true)
+                                    .spacing(22.)
+                                    .children(catalog),
+                            ),
+                    )
+                    .child(preview_sidebar(
+                        sidebar_w,
+                        account,
+                        accounts,
+                        set_default,
                         active_yaw,
                         &local_cosmetics.settings,
                         profile_view.as_ref(),
@@ -181,57 +438,402 @@ impl Component for Skins {
                         yaw,
                         busy,
                         status,
-                    ))
-                    .child(
-                        rect()
-                            .vertical()
-                            .width(Size::flex(1.0))
-                            .height(Size::fill())
-                            .content(Content::Flex)
-                            .overflow(Overflow::Clip)
-                            .corner_radius(rounded(14.))
-                            .background(colors::page_elevated())
-                            .border(border_all_color(1., colors::component_border()))
-                            .padding(Gaps::new_all(18.))
-                            .child(match active_tab {
-                                SkinsTab::Skins => SkinsTabPanel {
-                                    account: cosmetic_account,
-                                    profile: profile_view,
-                                    local: local_cosmetics.settings,
-                                    saved_skins: library.saved_skins,
-                                    upload_name,
-                                    chosen_variant,
-                                    variant,
-                                    is_busy,
-                                    busy,
-                                    status,
-                                }
-                                .into_element(),
-                                SkinsTab::Capes => CapesTabPanel {
-                                    account: cosmetic_account,
-                                    profile: profile_view,
-                                    local: local_cosmetics.settings,
-                                    saved_capes: library.saved_capes,
-                                    upload_name,
-                                    is_busy,
-                                    busy,
-                                    status,
-                                }
-                                .into_element(),
-                            }),
-                    ),
+                        show_upload,
+                    )),
             )
+            .maybe_child(upload_modal)
             .into_element()
     }
 }
 
-fn header_bar(
-    active: &MinecraftAccount,
-    accounts: &[MinecraftAccount],
-    set_default: crate::hooks::UseSetDefaultAccount,
+#[allow(clippy::too_many_arguments)]
+fn build_catalog_sections(
+    account: &CosmeticAccount,
+    profile: Option<&PlayerProfileView>,
+    local: &AccountSkinSettings,
+    saved_skins: &[SavedSkinEntry],
+    saved_capes: &[SavedCapeEntry],
+    tab: SkinsTab,
+    source_filter: SourceFilter,
+    variant_filter: VariantFilter,
+    needle: &str,
+    grid: bool,
+    columns: usize,
+    item_height: f32,
+    gap: f32,
+    is_busy: bool,
+    busy: State<bool>,
+    status: State<Option<StatusBanner>>,
+    mut show_upload: State<Option<UploadKind>>,
+) -> Vec<Element> {
+    let mut sections: Vec<Element> = Vec::new();
+    let is_microsoft = account.is_microsoft;
+    let active_client_skin_id = local.client_skin.as_ref().and_then(|s| s.id.as_deref());
+
+    if tab.shows_skins() {
+        if source_filter.matches(SourceFilter::Mojang)
+            && let Some(p) = profile
+            && is_microsoft
+            && !p.skins.is_empty()
+        {
+            let cards: Vec<Element> = p
+                .skins
+                .iter()
+                .filter(|s| {
+                    variant_filter.matches(&s.variant)
+                        && matches_needle(
+                            &format!("mojang {}", variant_label(&s.variant)),
+                            needle,
+                        )
+                })
+                .map(|s| {
+                    MojangSkinItem {
+                        key: DiffKey::from(&s.id),
+                        account: account.clone(),
+                        skin: s.clone(),
+                        mojang_is_authoritative: local.client_skin.is_none(),
+                        grid,
+                        is_busy,
+                        busy,
+                        status,
+                    }
+                    .into_element()
+                })
+                .collect();
+
+            if !cards.is_empty() {
+                sections.push(section_block(
+                    "Mojang Account Skins",
+                    "Synced directly to your Microsoft profile",
+                    fixed_grid(cards, columns, item_height, gap),
+                ));
+            }
+        }
+
+        if source_filter.matches(SourceFilter::Uploaded) {
+            let cards: Vec<Element> = saved_skins
+                .iter()
+                .filter(|e| {
+                    variant_filter.matches(&e.variant)
+                        && matches_needle(
+                            &format!("{} {}", e.name, variant_label(&e.variant)),
+                            needle,
+                        )
+                })
+                .map(|entry| {
+                    let active_client = active_client_skin_id == Some(entry.id.as_str());
+                    SavedSkinItem {
+                        key: DiffKey::from(&entry.id),
+                        account: account.clone(),
+                        entry: entry.clone(),
+                        is_microsoft,
+                        active_client,
+                        grid,
+                        is_busy,
+                        busy,
+                        status,
+                    }
+                    .into_element()
+                })
+                .collect();
+
+            if !cards.is_empty() {
+                sections.push(section_block(
+                    "Custom Uploaded Skins",
+                    "Applied client-side or uploadable to your Mojang account",
+                    fixed_grid(cards, columns, item_height, gap),
+                ));
+            } else if needle.is_empty()
+                && source_filter == SourceFilter::All
+                && variant_filter == VariantFilter::All
+            {
+                sections.push(section_block(
+                    "Custom Uploaded Skins",
+                    "No uploaded skins yet",
+                    empty_upload_prompt(
+                        "Upload a custom skin (64x64, 64x32, or HD PNG/WebP/JPEG) to equip client-side or upload to Mojang.",
+                        "Upload Skin",
+                        is_busy,
+                        move |_| show_upload.set(Some(UploadKind::Skin)),
+                    ),
+                ));
+            }
+        }
+    }
+
+    if tab.shows_capes() {
+        if source_filter.matches(SourceFilter::Uploaded) && !saved_capes.is_empty() {
+            let cards: Vec<Element> = saved_capes
+                .iter()
+                .filter(|e| matches_needle(&e.name, needle))
+                .map(|entry| {
+                    let active = local
+                        .client_cape
+                        .as_ref()
+                        .is_some_and(|c| c.kind == ClientCapeKind::Custom && c.id == entry.id);
+                    CustomCapeItem {
+                        key: DiffKey::from(&entry.id),
+                        uid: account.uid.clone(),
+                        entry: entry.clone(),
+                        active,
+                        grid,
+                        is_busy,
+                        busy,
+                        status,
+                    }
+                    .into_element()
+                })
+                .collect();
+
+            if !cards.is_empty() {
+                sections.push(section_block(
+                    "Custom Uploaded Capes",
+                    "Loaded client-side across servers and offline play",
+                    fixed_grid(cards, columns, item_height, gap),
+                ));
+            }
+        }
+
+        if source_filter.matches(SourceFilter::Mojang)
+            && let Some(p) = profile
+            && is_microsoft
+            && !p.capes.is_empty()
+        {
+            let cards: Vec<Element> = p
+                .capes
+                .iter()
+                .filter(|c| matches_needle(&c.alias, needle))
+                .map(|cape| {
+                    OwnedMojangCapeItem {
+                        key: DiffKey::from(&cape.id),
+                        account: account.clone(),
+                        cape: cape.clone(),
+                        mojang_is_authoritative: local.client_cape.is_none(),
+                        grid,
+                        is_busy,
+                        busy,
+                        status,
+                    }
+                    .into_element()
+                })
+                .collect();
+
+            if !cards.is_empty() {
+                sections.push(section_block(
+                    "Your Owned Mojang Capes",
+                    "Official capes unlocked on your Microsoft account",
+                    fixed_grid(cards, columns, item_height, gap),
+                ));
+            }
+        }
+
+        if source_filter.matches(SourceFilter::Official) {
+            let cards: Vec<Element> = OFFICIAL_CAPES
+                .iter()
+                .filter(|preset| {
+                    matches_needle(&format!("{} {}", preset.name, preset.year_note), needle)
+                })
+                .map(|preset| {
+                    let active = local.client_cape.as_ref().is_some_and(|c| {
+                        c.kind == ClientCapeKind::OfficialPreset && c.id == preset.id
+                    });
+                    OfficialCapeItem {
+                        key: DiffKey::from(&preset.id),
+                        uid: account.uid.clone(),
+                        preset,
+                        active,
+                        grid,
+                        is_busy,
+                        busy,
+                        status,
+                    }
+                    .into_element()
+                })
+                .collect();
+
+            if !cards.is_empty() {
+                sections.push(section_block(
+                    "Official Minecraft Capes",
+                    "Free client-side capes applied in-game via CustomSkinLoader",
+                    fixed_grid(cards, columns, item_height, gap),
+                ));
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        sections.push(
+            label()
+                .text("No skins or capes matched your current search or filters.")
+                .font_size(text_size(13.))
+                .color(colors::fg_secondary())
+                .into_element(),
+        );
+    }
+
+    sections
+}
+
+fn page_header(
     active_tab: SkinsTab,
-    mut tab: State<SkinsTab>,
-    mut yaw: State<f32>,
+    is_busy: bool,
+    mut show_upload: State<Option<UploadKind>>,
+) -> impl IntoElement {
+    let (btn_label, upload_kind) = match active_tab {
+        SkinsTab::Capes => ("Upload Cape", UploadKind::Cape),
+        SkinsTab::All | SkinsTab::Skins => ("Upload Skin", UploadKind::Skin),
+    };
+
+    rect()
+        .horizontal()
+        .width(Size::fill())
+        .cross_align(Alignment::End)
+        .content(Content::Flex)
+        .spacing(16.)
+        .child(
+            rect()
+                .vertical()
+                .width(Size::flex(1.))
+                .spacing(6.)
+                .child(
+                    label()
+                        .text("Skins & Capes")
+                        .font_size(text_size(32.))
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(colors::fg_strong()),
+                )
+                .child(
+                    label()
+                        .text("Manage your Mojang profile skins, HD custom skins, and free client-side capes.")
+                        .font_size(text_size(13.))
+                        .color(colors::fg_secondary()),
+                ),
+        )
+        .child(
+            rect()
+                .horizontal()
+                .spacing(8.)
+                .maybe_child((active_tab == SkinsTab::All).then(|| {
+                    Button::new()
+                        .secondary()
+                        .disabled(is_busy)
+                        .on_press(move |_| show_upload.set(Some(UploadKind::Cape)))
+                        .child(Icon::new(IconType::Plus).size(15.))
+                        .text("Upload Cape")
+                        .into_element()
+                }))
+                .child(
+                    Button::new()
+                        .primary()
+                        .disabled(is_busy)
+                        .on_press(move |_| show_upload.set(Some(upload_kind)))
+                        .child(Icon::new(IconType::Plus).size(16.))
+                        .text(btn_label),
+                ),
+        )
+}
+
+fn bottom_border() -> Border {
+    Border::new()
+        .fill(colors::component_border())
+        .width(BorderWidth {
+            top: 0.,
+            right: 0.,
+            bottom: 1.,
+            left: 0.,
+        })
+}
+
+fn toolbar(
+    tabs: impl IntoIterator<Item = TabItem>,
+    query: State<String>,
+    inline_filters: Option<Element>,
+) -> impl IntoElement {
+    rect()
+        .horizontal()
+        .width(Size::fill())
+        .height(Size::px(TOOLBAR_HEIGHT_PX))
+        .cross_align(Alignment::Center)
+        .content(Content::Flex)
+        .border(bottom_border())
+        .child(
+            TabBar::new()
+                .width(Size::auto())
+                .height(Size::fill())
+                .spacing(24.)
+                .font_size(text_size(14.))
+                .tabs(tabs),
+        )
+        .child(rect().width(Size::flex(1.0)))
+        .maybe_child(inline_filters.map(|filters| {
+            rect()
+                .horizontal()
+                .spacing(8.)
+                .child(search_input(query, Size::px(SEARCH_WIDTH_PX)))
+                .child(filters)
+                .into_element()
+        }))
+}
+
+fn layout_toggle(layout: State<ViewLayout>) -> Element {
+    SegmentedControl::new(layout)
+        .height(34.)
+        .icon_size(15.)
+        .equal_width(34.)
+        .segment(Segment::new(ViewLayout::List).icon(IconType::ParagraphWrap))
+        .segment(Segment::new(ViewLayout::Grid).icon(IconType::DotsGrid))
+        .into_element()
+}
+
+fn search_input(query: State<String>, width: Size) -> Element {
+    TextInput::new(query)
+        .search()
+        .clearable()
+        .width(width)
+        .height(Size::px(34.))
+        .placeholder("Search skins & capes...")
+        .leading(
+            Icon::new(IconType::SearchMd)
+                .size(14.)
+                .color(colors::fg_secondary())
+                .into_element(),
+        )
+        .into_element()
+}
+
+fn section_block(title: &str, caption: &str, content: Element) -> Element {
+    rect()
+        .vertical()
+        .width(Size::fill())
+        .spacing(10.)
+        .child(
+            rect()
+                .horizontal()
+                .cross_align(Alignment::Center)
+                .spacing(10.)
+                .child(
+                    label()
+                        .text(title.to_string())
+                        .font_size(text_size(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(colors::fg_primary()),
+                )
+                .child(
+                    label()
+                        .text(caption.to_string())
+                        .font_size(text_size(12.))
+                        .color(colors::fg_secondary()),
+                ),
+        )
+        .child(content)
+        .into_element()
+}
+
+fn empty_upload_prompt(
+    message: &str,
+    button_text: &str,
+    disabled: bool,
+    on_press: impl FnMut(Event<PressEventData>) + 'static,
 ) -> Element {
     rect()
         .horizontal()
@@ -240,144 +842,31 @@ fn header_bar(
         .cross_align(Alignment::Center)
         .main_align(Alignment::SpaceBetween)
         .spacing(16.)
-        .child(
-            rect()
-                .horizontal()
-                .cross_align(Alignment::Center)
-                .spacing(12.)
-                .child(
-                    label()
-                        .text("Skins & Capes")
-                        .font_size(text_size(22.))
-                        .font_weight(FontWeight::BOLD)
-                        .color(colors::fg_primary()),
-                )
-                .child(account_kind_pill(active)),
-        )
-        .child(
-            rect()
-                .horizontal()
-                .cross_align(Alignment::Center)
-                .spacing(12.)
-                .maybe_child((accounts.len() > 1).then(|| {
-                    rect()
-                        .horizontal()
-                        .spacing(6.)
-                        .children(accounts.iter().take(4).map(|acc| {
-                            let id = acc.id;
-                            let is_active = acc.id == active.id;
-                            rect()
-                                .horizontal()
-                                .cross_align(Alignment::Center)
-                                .spacing(6.)
-                                .padding(Gaps::new_symmetric(5., 10.))
-                                .corner_radius(rounded(999.))
-                                .background(if is_active {
-                                    colors::brand_surface()
-                                } else {
-                                    colors::component_bg()
-                                })
-                                .border(border_all_color(
-                                    1.,
-                                    if is_active {
-                                        colors::brand()
-                                    } else {
-                                        colors::component_border()
-                                    },
-                                ))
-                                .cursor(CursorIcon::Pointer)
-                                .on_press(move |_| {
-                                    if !is_active {
-                                        set_default.mutate(SetDefaultAccountKeys { id: Some(id) });
-                                    }
-                                })
-                                .child(
-                                    Avatar::new(id.to_string())
-                                        .width(Size::px(18.))
-                                        .height(Size::px(18.)),
-                                )
-                                .child(
-                                    label()
-                                        .text(acc.username.clone())
-                                        .font_size(text_size(12.))
-                                        .color(if is_active {
-                                            colors::brand_light()
-                                        } else {
-                                            colors::fg_secondary()
-                                        }),
-                                )
-                                .into_element()
-                        }))
-                        .into_element()
-                }))
-                .child(
-                    rect().width(Size::px(210.)).height(Size::px(34.)).child(
-                        pill_switch([
-                            SwitchSide {
-                                label: "Skins",
-                                active: active_tab == SkinsTab::Skins,
-                                accent: true,
-                                on_press: (move |()| {
-                                    tab.set(SkinsTab::Skins);
-                                    yaw.set(PREVIEW_YAW_FRONT);
-                                })
-                                .into(),
-                            },
-                            SwitchSide {
-                                label: "Capes",
-                                active: active_tab == SkinsTab::Capes,
-                                accent: true,
-                                on_press: (move |()| {
-                                    tab.set(SkinsTab::Capes);
-                                    yaw.set(PREVIEW_YAW_BACK);
-                                })
-                                .into(),
-                            },
-                        ]),
-                    ),
-                ),
-        )
-        .into_element()
-}
-
-fn account_kind_pill(account: &MinecraftAccount) -> Element {
-    let (text, border, bg, fg) = match account.kind {
-        AccountKind::Microsoft if !account.needs_sign_in() => (
-            "Mojang + Client-Side",
-            colors::brand(),
-            colors::brand_surface(),
-            colors::brand_light(),
-        ),
-        AccountKind::Microsoft => (
-            "Microsoft (Re-auth Needed)",
-            colors::danger(),
-            colors::component_bg(),
-            colors::danger(),
-        ),
-        AccountKind::Offline => (
-            "Offline (Client-Side)",
-            colors::component_border(),
-            colors::component_bg(),
-            colors::fg_secondary(),
-        ),
-    };
-
-    rect()
-        .padding(Gaps::new_symmetric(4., 10.))
-        .corner_radius(rounded(999.))
-        .background(bg)
-        .border(border_all_color(1., border))
+        .padding(Gaps::new_symmetric(16., 18.))
+        .corner_radius(rounded(12.))
+        .background(colors::component_bg())
+        .border(border_all_color(1., colors::component_border()))
         .child(
             label()
-                .text(text)
-                .font_size(text_size(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .color(fg),
+                .text(message.to_string())
+                .font_size(text_size(12.))
+                .max_lines(2)
+                .width(Size::flex(1.0))
+                .color(colors::fg_secondary()),
+        )
+        .child(
+            Button::new()
+                .secondary()
+                .small()
+                .disabled(disabled)
+                .child(Icon::new(IconType::Plus).size(14.))
+                .text(button_text.to_string())
+                .on_press(on_press),
         )
         .into_element()
 }
 
-fn status_banner(banner: &StatusBanner) -> Element {
+fn status_banner(banner: &StatusBanner, mut status: State<Option<StatusBanner>>) -> Element {
     let (msg, icon, color) = match banner {
         StatusBanner::Success(msg) => (msg, IconType::CheckCircle, colors::brand()),
         StatusBanner::Error(msg) => (msg, IconType::AlertCircle, colors::danger()),
@@ -386,6 +875,7 @@ fn status_banner(banner: &StatusBanner) -> Element {
     rect()
         .horizontal()
         .width(Size::fill())
+        .content(Content::Flex)
         .cross_align(Alignment::Center)
         .spacing(10.)
         .padding(Gaps::new_symmetric(10., 14.))
@@ -397,89 +887,297 @@ fn status_banner(banner: &StatusBanner) -> Element {
             label()
                 .text(msg.clone())
                 .font_size(text_size(13.))
+                .width(Size::flex(1.0))
                 .color(colors::fg_primary()),
+        )
+        .child(
+            Button::new()
+                .ghost()
+                .icon()
+                .small()
+                .on_press(move |_| status.set(None))
+                .child(Icon::new(IconType::XClose).size(14.).color(colors::fg_muted())),
         )
         .into_element()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn preview_panel(
+fn preview_sidebar(
+    width: f32,
     account: MinecraftAccount,
+    accounts: Vec<MinecraftAccount>,
+    set_default: crate::hooks::UseSetDefaultAccount,
     yaw: f32,
     local: &AccountSkinSettings,
     profile: Option<&PlayerProfileView>,
     busy_val: bool,
-    mut yaw_state: State<f32>,
+    yaw_state: State<f32>,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
+    mut show_upload: State<Option<UploadKind>>,
 ) -> Element {
     let uuid = account.id.hyphenated().to_string();
     let skin_label = if let Some(cs) = &local.client_skin {
-        format!("Client-Side: {} ({})", cs.name, variant_label(&cs.variant))
+        format!("{} ({})", cs.name, variant_label(&cs.variant))
     } else if let Some(p) = profile {
-        format!(
-            "Mojang Account ({})",
-            if p.is_slim { "Slim" } else { "Classic" }
-        )
+        format!("Mojang ({})", if p.is_slim { "Slim" } else { "Classic" })
     } else {
         "Default Steve/Alex".to_string()
     };
 
     let cape_label = if let Some(cc) = &local.client_cape {
-        format!("Client-Side: {}", cc.name)
+        format!("{} (Client)", cc.name)
     } else if let Some(active) = profile.and_then(|p| p.capes.iter().find(|c| c.state == "ACTIVE")) {
-        format!("Mojang Cape: {}", active.alias)
+        format!("{} (Mojang)", active.alias)
     } else {
         "None".to_string()
+    };
+
+    let mode_label = match account.kind {
+        AccountKind::Microsoft if !account.needs_sign_in() => "Mojang + CustomSkinLoader",
+        AccountKind::Microsoft => "Re-auth needed · Client-Side",
+        AccountKind::Offline => "Offline · CustomSkinLoader",
     };
 
     let has_client_skin = local.client_skin.is_some();
     let has_client_cape = local.client_cape.is_some();
     let has_mojang_cape = profile.is_some_and(|p| p.capes.iter().any(|c| c.state == "ACTIVE"));
+    let is_back = (yaw - PREVIEW_YAW_BACK).abs() < 1.0;
+
+    let account_picker = (accounts.len() > 1).then(|| {
+        let others: Vec<MinecraftAccount> = accounts
+            .into_iter()
+            .filter(|a| a.id != account.id)
+            .collect();
+        let options: Vec<String> = others
+            .iter()
+            .map(|a| format!("{} ({})", a.username, short_kind_label(a)))
+            .collect();
+        let ids: Vec<uuid::Uuid> = others.iter().map(|a| a.id).collect();
+        rect()
+            .vertical()
+            .width(Size::fill())
+            .spacing(6.)
+            .child(
+                label()
+                    .text("Active Account")
+                    .font_size(text_size(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .color(colors::fg_secondary()),
+            )
+            .child(
+                Dropdown::new(
+                    format!("{} ({})", account.username, short_kind_label(&account)),
+                    options,
+                )
+                .outlined()
+                .width(Size::fill())
+                .height(Size::px(38.))
+                .on_select(move |idx: usize| {
+                    if let Some(id) = ids.get(idx).copied() {
+                        set_default.mutate(SetDefaultAccountKeys { id: Some(id) });
+                    }
+                }),
+            )
+            .into_element()
+    });
+
+    let skins_dir = oneclient_common::paths::data_dir()
+        .ok()
+        .map(|d| d.join("skins_capes"));
+
+    let meta = [
+        ("Active Skin", skin_label),
+        ("Active Cape", cape_label),
+        ("Sync Mode", mode_label.to_string()),
+    ];
 
     let uuid_clear_skin = uuid.clone();
     let account_clear_cape = account.clone();
-    let is_back = (yaw - PREVIEW_YAW_BACK).abs() < 1.0;
 
     rect()
-        .vertical()
-        .width(Size::px(300.))
+        .width(Size::px(width))
+        .min_width(Size::px(width))
         .height(Size::fill())
+        .vertical()
         .content(Content::Flex)
-        .corner_radius(rounded(14.))
+        .corner_radius(rounded(20.))
         .background(colors::page_elevated())
         .border(border_all_color(1., colors::component_border()))
-        .padding(Gaps::new_all(16.))
-        .spacing(12.)
+        .overflow(Overflow::Clip)
+        .child(preview_stage(
+            &uuid,
+            yaw,
+            is_back,
+            &account,
+            yaw_state,
+            PREVIEW_MAX_HEIGHT_PX,
+        ))
         .child(
             rect()
-                .horizontal()
-                .width(Size::fill())
-                .main_align(Alignment::SpaceBetween)
-                .cross_align(Alignment::Center)
-                .child(
-                    label()
-                        .text(account.username.clone())
-                        .font_size(text_size(15.))
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(colors::fg_primary()),
-                )
-                .child(
-                    label()
-                        .text("Drag to rotate • Scroll to zoom")
-                        .font_size(text_size(11.))
-                        .color(colors::fg_muted()),
-                ),
-        )
-        .child(
-            rect()
+                .vertical()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
-                .corner_radius(rounded(12.))
-                .background(colors::page())
-                .border(border_all_color(1., colors::component_border()))
+                .content(Content::Flex)
+                .padding(Gaps::new(8., 22., 22., 22.))
+                .spacing(16.)
                 .child(
-                    PlayerModel::new(uuid)
+                    ScrollArea::new()
+                        .width(Size::fill())
+                        .height(Size::flex(1.0))
+                        .scrollbar_gutter(true)
+                        .spacing(16.)
+                        .child(
+                            rect()
+                                .vertical()
+                                .width(Size::fill())
+                                .spacing(4.)
+                                .child(
+                                    label()
+                                        .text(account.username.clone())
+                                        .font_size(text_size(24.))
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(colors::fg_strong()),
+                                )
+                                .child(
+                                    label()
+                                        .text(mode_label)
+                                        .font_size(text_size(13.))
+                                        .color(colors::fg_secondary()),
+                                ),
+                        )
+                        .append_children(account_picker)
+                        .child(meta_list(&meta)),
+                )
+                .child(
+                    rect()
+                        .vertical()
+                        .width(Size::fill())
+                        .spacing(8.)
+                        .maybe_child((has_client_skin || has_client_cape || has_mojang_cape).then(|| {
+                            rect()
+                                .horizontal()
+                                .width(Size::fill())
+                                .content(Content::Flex)
+                                .spacing(8.)
+                                .maybe_child(has_client_skin.then(|| {
+                                    let u = uuid_clear_skin.clone();
+                                    Button::new()
+                                        .secondary()
+                                        .small()
+                                        .width(Size::flex(1.0))
+                                        .disabled(busy_val)
+                                        .text("Reset Skin")
+                                        .on_press(move |_| {
+                                            let u = u.clone();
+                                            run_cosmetic_task(
+                                                busy,
+                                                status,
+                                                "Reverted to account default skin.",
+                                                async move {
+                                                    set_account_client_skin(&u, None).await?;
+                                                    Ok(())
+                                                },
+                                            );
+                                        })
+                                        .into_element()
+                                }))
+                                .maybe_child((has_client_cape || has_mojang_cape).then(|| {
+                                    let acc = account_clear_cape.clone();
+                                    let clears_client = has_client_cape;
+                                    Button::new()
+                                        .secondary()
+                                        .small()
+                                        .width(Size::flex(1.0))
+                                        .disabled(busy_val)
+                                        .text(if clears_client {
+                                            "Remove Cape"
+                                        } else {
+                                            "Hide Cape"
+                                        })
+                                        .on_press(move |_| {
+                                            let acc = acc.clone();
+                                            let uid = acc.id.hyphenated().to_string();
+                                            run_cosmetic_task(
+                                                busy,
+                                                status,
+                                                "Cape removed.",
+                                                async move {
+                                                    if clears_client {
+                                                        clear_account_client_cape(&uid).await?;
+                                                    } else {
+                                                        let state = crate::launcher::state()?;
+                                                        let authed =
+                                                            state.auth.account_for_launch(acc.id).await?;
+                                                        let updated = hide_cape(
+                                                            &state.services.requester,
+                                                            &authed.access_token,
+                                                        )
+                                                        .await?;
+                                                        store_profile_view(&uid, updated).await;
+                                                    }
+                                                    Ok(())
+                                                },
+                                            );
+                                        })
+                                        .into_element()
+                                }))
+                                .into_element()
+                        }))
+                        .child(
+                            rect()
+                                .horizontal()
+                                .width(Size::fill())
+                                .content(Content::Flex)
+                                .spacing(8.)
+                                .child(
+                                    Button::new()
+                                        .primary()
+                                        .width(Size::flex(1.0))
+                                        .disabled(busy_val)
+                                        .child(Icon::new(IconType::Plus).size(15.))
+                                        .text(if is_back { "Upload Cape" } else { "Upload Skin" })
+                                        .on_press(move |_| {
+                                            show_upload.set(Some(if is_back {
+                                                UploadKind::Cape
+                                            } else {
+                                                UploadKind::Skin
+                                            }));
+                                        }),
+                                )
+                                .maybe_child(skins_dir.map(open_folder_button)),
+                        ),
+                ),
+        )
+        .into_element()
+}
+
+fn preview_stage(
+    uuid: &str,
+    yaw: f32,
+    is_back: bool,
+    account: &MinecraftAccount,
+    mut yaw_state: State<f32>,
+    height: f32,
+) -> Element {
+    let badge_text = match account.kind {
+        AccountKind::Microsoft if !account.needs_sign_in() => "Mojang + Client",
+        AccountKind::Microsoft => "Re-auth Needed",
+        AccountKind::Offline => "Offline",
+    };
+
+    rect()
+        .width(Size::fill())
+        .height(Size::px(height))
+        .min_height(Size::px(PREVIEW_MIN_SIDEBAR_PX * 0.45))
+        .background(colors::page())
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .position(Position::new_absolute())
+                .child(
+                    PlayerModel::new(uuid.to_string())
                         .width(Size::fill())
                         .height(Size::fill())
                         .yaw(yaw)
@@ -487,316 +1185,514 @@ fn preview_panel(
                 ),
         )
         .child(
-            rect().width(Size::fill()).height(Size::px(32.)).child(
-                pill_switch([
-                    SwitchSide {
-                        label: "Front",
-                        active: !is_back,
-                        accent: false,
-                        on_press: (move |()| yaw_state.set(PREVIEW_YAW_FRONT)).into(),
-                    },
-                    SwitchSide {
-                        label: "Back (Cape)",
-                        active: is_back,
-                        accent: false,
-                        on_press: (move |()| yaw_state.set(PREVIEW_YAW_BACK)).into(),
-                    },
-                ]),
-            ),
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .position(Position::new_absolute())
+                .layer(Layer::Relative(2))
+                .background(
+                    LinearGradient::new()
+                        .angle(0.)
+                        .stop((colors::page_elevated().with_a(0), 68.))
+                        .stop((colors::page_elevated().with_a(235), 100.)),
+                ),
         )
         .child(
             rect()
-                .vertical()
-                .width(Size::fill())
-                .spacing(6.)
-                .padding(Gaps::new_all(12.))
-                .corner_radius(rounded(10.))
-                .background(colors::component_bg())
-                .child(summary_row("Active Skin", &skin_label))
-                .child(summary_row("Active Cape", &cape_label)),
+                .position(Position::new_absolute().top(14.).left(14.))
+                .layer(Layer::Relative(4))
+                .padding(Gaps::new_symmetric(5., 10.))
+                .corner_radius(rounded(8.))
+                .background(Color::from_af32rgb(0.66, 11, 16, 19))
+                .child(
+                    label()
+                        .text(badge_text)
+                        .font_size(text_size(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(colors::on_media()),
+                ),
         )
-        .maybe_child((has_client_skin || has_client_cape || has_mojang_cape).then(|| {
+        .child(
             rect()
-                .vertical()
+                .position(Position::new_absolute().top(12.).right(12.))
+                .layer(Layer::Relative(4))
+                .horizontal()
+                .spacing(4.)
+                .padding(Gaps::new_all(3.))
+                .corner_radius(rounded(8.))
+                .background(Color::from_af32rgb(0.66, 11, 16, 19))
+                .child(camera_chip("Front", !is_back, move |_| {
+                    yaw_state.set(PREVIEW_YAW_FRONT);
+                }))
+                .child(camera_chip("Back", is_back, move |_| {
+                    yaw_state.set(PREVIEW_YAW_BACK);
+                })),
+        )
+        .into_element()
+}
+
+fn camera_chip(
+    text: &'static str,
+    active: bool,
+    on_press: impl FnMut(Event<PressEventData>) + 'static,
+) -> Element {
+    rect()
+        .padding(Gaps::new_symmetric(4., 8.))
+        .corner_radius(rounded(6.))
+        .background(if active {
+            colors::brand_surface()
+        } else {
+            Color::TRANSPARENT
+        })
+        .cursor(CursorIcon::Pointer)
+        .on_press(on_press)
+        .child(
+            label()
+                .text(text)
+                .font_size(text_size(11.))
+                .font_weight(if active {
+                    FontWeight::SEMI_BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .color(if active {
+                    colors::brand_light()
+                } else {
+                    colors::on_media()
+                }),
+        )
+        .into_element()
+}
+
+fn meta_list(meta: &[(&'static str, String)]) -> Element {
+    rect()
+        .vertical()
+        .width(Size::fill())
+        .children(meta.iter().map(|(key, value)| {
+            rect()
+                .horizontal()
                 .width(Size::fill())
-                .spacing(6.)
-                .maybe_child(has_client_skin.then(|| {
-                    let u = uuid_clear_skin.clone();
-                    Button::new()
-                        .secondary()
-                        .small()
-                        .width(Size::fill())
-                        .disabled(busy_val)
-                        .text("Use Account Default Skin")
-                        .on_press(move |_| {
-                            let u = u.clone();
-                            run_cosmetic_task(busy, status, "Reverted to account default skin.", async move {
-                                set_account_client_skin(&u, None).await?;
-                                Ok(())
-                            });
-                        })
-                        .into_element()
-                }))
-                .maybe_child((has_client_cape || has_mojang_cape).then(|| {
-                    let acc = account_clear_cape.clone();
-                    let clears_client = has_client_cape;
-                    Button::new()
-                        .secondary()
-                        .small()
-                        .width(Size::fill())
-                        .disabled(busy_val)
-                        .text(if clears_client {
-                            "Remove Active Cape"
-                        } else {
-                            "Hide Mojang Cape"
-                        })
-                        .on_press(move |_| {
-                            let acc = acc.clone();
-                            let uid = acc.id.hyphenated().to_string();
-                            run_cosmetic_task(busy, status, "Cape removed.", async move {
-                                if clears_client {
-                                    clear_account_client_cape(&uid).await?;
-                                } else {
-                                    let state = crate::launcher::state()?;
-                                    let authed = state.auth.account_for_launch(acc.id).await?;
-                                    let updated = hide_cape(&state.services.requester, &authed.access_token).await?;
-                                    store_profile_view(&uid, updated).await;
-                                }
-                                Ok(())
-                            });
-                        })
-                        .into_element()
-                }))
+                .main_align(Alignment::SpaceBetween)
+                .spacing(12.)
+                .padding(Gaps::new_symmetric(9., 0.))
+                .border(bottom_border())
+                .child(
+                    label()
+                        .text(key.to_string())
+                        .font_size(text_size(13.))
+                        .color(colors::fg_secondary()),
+                )
+                .child(
+                    label()
+                        .text(value.clone())
+                        .font_size(text_size(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .color(colors::fg_primary()),
+                )
                 .into_element()
         }))
         .into_element()
 }
 
-fn summary_row(title: &str, value: &str) -> Element {
-    rect()
-        .horizontal()
-        .width(Size::fill())
-        .main_align(Alignment::SpaceBetween)
-        .cross_align(Alignment::Center)
-        .spacing(8.)
-        .child(
-            label()
-                .text(title.to_string())
-                .font_size(text_size(11.))
-                .color(colors::fg_muted()),
-        )
-        .child(
-            label()
-                .text(value.to_string())
-                .font_size(text_size(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .max_lines(1)
-                .color(colors::fg_primary()),
-        )
-        .into_element()
-}
-
 #[derive(PartialEq)]
-struct SkinsTabPanel {
-    account: CosmeticAccount,
-    profile: Option<PlayerProfileView>,
-    local: AccountSkinSettings,
-    saved_skins: Vec<SavedSkinEntry>,
+struct UploadCosmeticModal {
+    kind: UploadKind,
+    uid: String,
     upload_name: State<String>,
-    chosen_variant: SkinVariant,
-    variant: State<SkinVariant>,
+    arm_style: State<ArmStyle>,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
+    show_upload: State<Option<UploadKind>>,
 }
 
-impl Component for SkinsTabPanel {
+impl Component for UploadCosmeticModal {
     fn render(&self) -> impl IntoElement {
-        let alive = use_hook(try_consume_context::<AliveGuard>);
-        let is_microsoft = self.account.is_microsoft;
-        let active_client_skin_id = self.local.client_skin.as_ref().and_then(|s| s.id.as_deref());
-        let name_for_upload = self.upload_name;
-        let uuid = self.account.uid.clone();
-        let chosen_variant = self.chosen_variant.clone();
-        let mut variant = self.variant;
+        let mut show_upload = self.show_upload;
+        let kind = self.kind;
+        let uid = self.uid.clone();
+        let name_input = self.upload_name;
+        let arm_state = self.arm_style;
+        let chosen_variant = arm_state.read().into_variant();
         let busy = self.busy;
         let status = self.status;
+        let alive = use_hook(try_consume_context::<AliveGuard>);
         let is_busy = self.is_busy;
+        let intro = use_popup_intro();
 
-        let mut sections: Vec<Element> = Vec::new();
+        let (title, hint, btn_text) = match kind {
+            UploadKind::Skin => (
+                "Upload Custom Skin",
+                "Supports 64x64, 64x32, and HD skins up to 2048px (PNG, WebP, JPEG). Equipped immediately client-side via CustomSkinLoader.",
+                "Choose Skin Image...",
+            ),
+            UploadKind::Cape => (
+                "Upload Custom Cape",
+                "Supports custom cape PNG, WebP, or JPEG textures. Equipped immediately client-side via CustomSkinLoader.",
+                "Choose Cape Image...",
+            ),
+        };
 
-        sections.push(
+        OverlayPopup::new()
+            .on_close(move |_| show_upload.set(None))
+            .child(
+                rect()
+                    .width(Size::window_percent(100.))
+                    .height(Size::window_percent(100.))
+                    .center()
+                    .child(
+                        popup_surface(intro)
+                            .width(Size::px(460.))
+                            .max_width(Size::window_percent(92.))
+                            .padding(Gaps::new_all(22.))
+                            .spacing(16.)
+                            .child(
+                                rect()
+                                    .horizontal()
+                                    .width(Size::fill())
+                                    .cross_align(Alignment::Center)
+                                    .main_align(Alignment::SpaceBetween)
+                                    .child(
+                                        label()
+                                            .text(title)
+                                            .font_size(text_size(18.))
+                                            .font_weight(FontWeight::SEMI_BOLD)
+                                            .color(colors::fg_strong()),
+                                    )
+                                    .child(
+                                        Button::new()
+                                            .ghost()
+                                            .icon()
+                                            .small()
+                                            .on_press(move |_| show_upload.set(None))
+                                            .child(
+                                                Icon::new(IconType::XClose)
+                                                    .size(16.)
+                                                    .color(colors::fg_muted()),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                rect()
+                                    .vertical()
+                                    .width(Size::fill())
+                                    .spacing(6.)
+                                    .child(
+                                        label()
+                                            .text("Name (optional)")
+                                            .font_size(text_size(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .color(colors::fg_secondary()),
+                                    )
+                                    .child(
+                                        TextInput::new(self.upload_name)
+                                            .width(Size::fill())
+                                            .height(Size::px(36.))
+                                            .placeholder("Uses filename if left blank..."),
+                                    ),
+                            )
+                            .maybe_child((kind == UploadKind::Skin).then(|| {
+                                rect()
+                                    .vertical()
+                                    .width(Size::fill())
+                                    .spacing(6.)
+                                    .child(
+                                        label()
+                                            .text("Arm Model")
+                                            .font_size(text_size(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .color(colors::fg_secondary()),
+                                    )
+                                    .child(
+                                        SegmentedControl::new(arm_state)
+                                            .height(34.)
+                                            .segment(Segment::new(ArmStyle::Classic).label("Classic (Steve)"))
+                                            .segment(Segment::new(ArmStyle::Slim).label("Slim (Alex)")),
+                                    )
+                                    .into_element()
+                            }))
+                            .child(
+                                label()
+                                    .text(hint)
+                                    .font_size(text_size(12.))
+                                    .max_lines(4)
+                                    .color(colors::fg_secondary()),
+                            )
+                            .child(
+                                rect()
+                                    .horizontal()
+                                    .width(Size::fill())
+                                    .main_align(Alignment::End)
+                                    .spacing(8.)
+                                    .child(
+                                        Button::new()
+                                            .secondary()
+                                            .text("Cancel")
+                                            .on_press(move |_| show_upload.set(None)),
+                                    )
+                                    .child(
+                                        Button::new()
+                                            .primary()
+                                            .disabled(is_busy)
+                                            .child(Icon::new(IconType::Plus).size(15.))
+                                            .text(btn_text)
+                                            .on_press(move |_| {
+                                                let draft = name_input.read().clone();
+                                                show_upload.set(None);
+                                                match kind {
+                                                    UploadKind::Skin => pick_and_save_skin(
+                                                        draft,
+                                                        chosen_variant.clone(),
+                                                        uid.clone(),
+                                                        busy,
+                                                        status,
+                                                        name_input,
+                                                        alive.clone(),
+                                                    ),
+                                                    UploadKind::Cape => pick_and_save_cape(
+                                                        draft,
+                                                        uid.clone(),
+                                                        busy,
+                                                        status,
+                                                        name_input,
+                                                        alive.clone(),
+                                                    ),
+                                                }
+                                            }),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_element()
+    }
+}
+
+fn cosmetic_item_shell(
+    grid: bool,
+    title: String,
+    subtitle: String,
+    source_badge: &'static str,
+    active: bool,
+    thumb: Option<Bytes>,
+    crop: [i32; 4],
+    thumb_aspect_cape: bool,
+    delete_btn: Option<Element>,
+    actions: Vec<Element>,
+) -> Element {
+    let mut hovering = use_state(|| false);
+    let a11y_id = use_a11y();
+    let focus = use_focus(a11y_id);
+    let hovered = *hovering.read();
+    let focused = focus().is_focused();
+
+    let border = if active || focused {
+        border_all_color(2., colors::brand())
+    } else if hovered {
+        border_all_color(1., colors::component_border_hover())
+    } else {
+        border_all_color(1., colors::component_border())
+    };
+
+    if !grid {
+        let thumb_w = if thumb_aspect_cape { 26. } else { 40. };
+        let thumb_h = 40.;
+        return rect()
+            .horizontal()
+            .width(Size::fill())
+            .height(Size::px(ROW_HEIGHT_PX))
+            .padding(Gaps::new(0., 12., 0., 12.))
+            .spacing(12.)
+            .cross_align(Alignment::Center)
+            .content(Content::Flex)
+            .corner_radius(rounded(12.))
+            .background(if active {
+                colors::brand().with_a(36)
+            } else if hovered {
+                colors::component_bg_hover()
+            } else {
+                colors::component_bg()
+            })
+            .border(border)
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .on_pointer_enter(move |_| hovering.set(true))
+            .on_pointer_leave(move |_| hovering.set(false))
+            .child(
+                rect()
+                    .width(Size::px(40.))
+                    .height(Size::px(40.))
+                    .center()
+                    .child(PixelCropThumb {
+                        bytes: thumb,
+                        crop,
+                        width: thumb_w,
+                        height: thumb_h,
+                    }),
+            )
+            .child(
+                rect()
+                    .vertical()
+                    .width(Size::flex(1.0))
+                    .min_width(Size::px(0.))
+                    .spacing(2.)
+                    .child(
+                        label()
+                            .text(title)
+                            .font_size(text_size(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(colors::fg_primary()),
+                    )
+                    .child(
+                        label()
+                            .text(format!("{subtitle} · {source_badge}"))
+                            .font_size(text_size(12.))
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(if active {
+                                colors::brand_light()
+                            } else {
+                                colors::fg_secondary()
+                            }),
+                    ),
+            )
+            .child(
+                rect()
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(6.)
+                    .children(actions)
+                    .maybe_child(delete_btn),
+            )
+            .into_element();
+    }
+
+    let (tw, th) = if thumb_aspect_cape { (36., 56.) } else { (54., 54.) };
+    rect()
+        .vertical()
+        .width(Size::fill())
+        .height(Size::px(CARD_HEIGHT_PX))
+        .corner_radius(rounded(16.))
+        .overflow(Overflow::Clip)
+        .background(if active {
+            colors::brand_surface()
+        } else {
+            colors::page_elevated()
+        })
+        .border(border)
+        .a11y_id(a11y_id)
+        .a11y_focusable(true)
+        .on_pointer_enter(move |_| hovering.set(true))
+        .on_pointer_leave(move |_| hovering.set(false))
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::px(90.))
+                .background(colors::component_bg())
+                .center()
+                .child(PixelCropThumb {
+                    bytes: thumb,
+                    crop,
+                    width: tw,
+                    height: th,
+                })
+                .child(
+                    rect()
+                        .position(Position::new_absolute().top(8.).left(8.))
+                        .padding(Gaps::new_symmetric(3., 8.))
+                        .corner_radius(rounded(999.))
+                        .background(if active {
+                            colors::brand_surface()
+                        } else {
+                            Color::from_af32rgb(0.66, 11, 16, 19)
+                        })
+                        .child(
+                            label()
+                                .text(source_badge)
+                                .font_size(text_size(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .color(if active {
+                                    colors::brand_light()
+                                } else {
+                                    colors::on_media()
+                                }),
+                        ),
+                )
+                .maybe_child(delete_btn.map(|btn| {
+                    rect()
+                        .position(Position::new_absolute().top(6.).right(6.))
+                        .child(btn)
+                        .into_element()
+                })),
+        )
+        .child(
             rect()
                 .vertical()
                 .width(Size::fill())
-                .spacing(10.)
-                .padding(Gaps::new_all(14.))
-                .corner_radius(rounded(12.))
-                .background(colors::component_bg())
-                .border(border_all_color(1., colors::component_border()))
+                .height(Size::flex(1.0))
+                .padding(Gaps::new_all(12.))
+                .main_align(Alignment::SpaceBetween)
                 .child(
-                    label()
-                        .text("Upload Custom Skin (PNG / WebP / JPEG)")
-                        .font_size(text_size(14.))
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(colors::fg_primary()),
+                    rect()
+                        .vertical()
+                        .width(Size::fill())
+                        .spacing(2.)
+                        .child(
+                            label()
+                                .text(title)
+                                .font_size(text_size(14.))
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(colors::fg_primary()),
+                        )
+                        .child(
+                            label()
+                                .text(subtitle)
+                                .font_size(text_size(12.))
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(if active {
+                                    colors::brand_light()
+                                } else {
+                                    colors::fg_secondary()
+                                }),
+                        ),
                 )
                 .child(
                     rect()
                         .horizontal()
                         .width(Size::fill())
                         .content(Content::Flex)
-                        .cross_align(Alignment::Center)
-                        .spacing(10.)
-                        .child(
-                            rect().width(Size::flex(1.0)).min_width(Size::px(0.)).child(
-                                TextInput::new(self.upload_name)
-                                    .placeholder("Optional skin name...")
-                                    .height(Size::px(34.)),
-                            ),
-                        )
-                        .child(
-                            rect().width(Size::px(170.)).height(Size::px(34.)).child(
-                                pill_switch([
-                                    SwitchSide {
-                                        label: "Classic",
-                                        active: chosen_variant == SkinVariant::Classic,
-                                        accent: true,
-                                        on_press: (move |()| variant.set(SkinVariant::Classic)).into(),
-                                    },
-                                    SwitchSide {
-                                        label: "Slim",
-                                        active: chosen_variant == SkinVariant::Slim,
-                                        accent: true,
-                                        on_press: (move |()| variant.set(SkinVariant::Slim)).into(),
-                                    },
-                                ]),
-                            ),
-                        )
-                        .child(
-                            Button::new()
-                                .primary()
-                                .disabled(is_busy)
-                                .child(Icon::new(IconType::Plus).size(15.))
-                                .text("Upload PNG")
-                                .on_press(move |_| {
-                                    let uid = uuid.clone();
-                                    let name_draft = name_for_upload.read().clone();
-                                    pick_and_save_skin(
-                                        name_draft,
-                                        chosen_variant.clone(),
-                                        uid,
-                                        busy,
-                                        status,
-                                        name_for_upload,
-                                        alive.clone(),
-                                    );
-                                }),
-                        ),
-                )
-                .into_element(),
-        );
-
-        if let Some(p) = &self.profile
-            && is_microsoft
-            && !p.skins.is_empty()
-        {
-            sections.push(section_title("Mojang Account Skins"));
-            sections.push(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .content(Content::wrap_spacing(10.))
-                    .spacing(10.)
-                    .children(p.skins.iter().map(|s| {
-                        MojangSkinCard {
-                            key: DiffKey::from(&s.id),
-                            account: self.account.clone(),
-                            skin: s.clone(),
-                            mojang_is_authoritative: self.local.client_skin.is_none(),
-                            is_busy,
-                            busy,
-                            status,
-                        }
-                        .into_element()
-                    }))
-                    .into_element(),
-            );
-        }
-
-        sections.push(section_title("Saved Custom Skins"));
-        if self.saved_skins.is_empty() {
-            sections.push(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new_all(20.))
-                    .corner_radius(rounded(10.))
-                    .background(colors::component_bg())
-                    .child(
-                        label()
-                            .text("No uploaded skins yet. Click Upload PNG above to add one.")
-                            .font_size(text_size(12.))
-                            .color(colors::fg_secondary()),
-                    )
-                    .into_element(),
-            );
-        } else {
-            sections.push(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .content(Content::wrap_spacing(10.))
-                    .spacing(10.)
-                    .children(self.saved_skins.iter().map(|entry| {
-                        let active_client = active_client_skin_id == Some(entry.id.as_str());
-                        SavedSkinCard {
-                            key: DiffKey::from(&entry.id),
-                            account: self.account.clone(),
-                            entry: entry.clone(),
-                            is_microsoft,
-                            active_client,
-                            is_busy,
-                            busy,
-                            status,
-                        }
-                        .into_element()
-                    }))
-                    .into_element(),
-            );
-        }
-
-        ScrollArea::new()
-            .width(Size::fill())
-            .height(Size::fill())
-            .scrollbar_gutter(true)
-            .child(
-                rect()
-                    .vertical()
-                    .width(Size::fill())
-                    .spacing(14.)
-                    .children(sections),
-            )
-    }
+                        .spacing(6.)
+                        .children(actions),
+                ),
+        )
+        .into_element()
 }
 
 #[derive(PartialEq)]
-struct MojangSkinCard {
+struct MojangSkinItem {
     key: DiffKey,
     account: CosmeticAccount,
     skin: MojangSkin,
     mojang_is_authoritative: bool,
+    grid: bool,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
 }
 
-impl KeyExt for MojangSkinCard {
+impl KeyExt for MojangSkinItem {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for MojangSkinCard {
+impl Component for MojangSkinItem {
     fn render(&self) -> impl IntoElement {
         let active = self.mojang_is_authoritative && self.skin.state == "ACTIVE";
         let img_query = use_cached_image(Some(self.skin.url.clone()), 256);
@@ -807,117 +1703,73 @@ impl Component for MojangSkinCard {
         let busy = self.busy;
         let status = self.status;
 
-        rect()
-            .vertical()
-            .width(Size::px(220.))
-            .spacing(10.)
-            .padding(Gaps::new_all(12.))
-            .corner_radius(rounded(12.))
-            .background(if active {
-                colors::brand_surface()
-            } else {
-                colors::component_bg()
+        let action = Button::new()
+            .secondary()
+            .small()
+            .maybe(self.grid, |b| b.width(Size::fill()))
+            .disabled(self.is_busy || active)
+            .text(if active { "Active" } else { "Equip on Mojang" })
+            .on_press(move |_| {
+                let acc = account.clone();
+                let skin_url = skin.url.clone();
+                let skin_var = skin.variant.clone();
+                let uid = uid.clone();
+                run_cosmetic_task(busy, status, "Applied skin to Mojang account.", async move {
+                    let state = crate::launcher::state()?;
+                    let authed = state.auth.account_for_launch(acc.id).await?;
+                    let updated = set_skin_from_url(
+                        &state.services.requester,
+                        &authed.access_token,
+                        &skin_url,
+                        skin_var,
+                    )
+                    .await?;
+                    set_account_client_skin(&uid, None).await?;
+                    store_profile_view(&uid, updated).await;
+                    Ok(())
+                });
             })
-            .border(border_all_color(
-                1.,
-                if active {
-                    colors::brand()
-                } else {
-                    colors::component_border()
-                },
-            ))
-            .child(
-                rect()
-                    .horizontal()
-                    .cross_align(Alignment::Center)
-                    .spacing(10.)
-                    .child(PixelCropThumb {
-                        bytes: img_bytes,
-                        crop: [8, 8, 8, 8],
-                        width: 40.,
-                        height: 40.,
-                    })
-                    .child(
-                        rect()
-                            .vertical()
-                            .spacing(2.)
-                            .child(
-                                label()
-                                    .text(format!("Mojang ({})", variant_label(&skin.variant)))
-                                    .font_size(text_size(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(colors::fg_primary()),
-                            )
-                            .child(
-                                label()
-                                    .text(if active {
-                                        "Active on Account"
-                                    } else {
-                                        "Available"
-                                    })
-                                    .font_size(text_size(11.))
-                                    .color(if active {
-                                        colors::brand_light()
-                                    } else {
-                                        colors::fg_muted()
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                Button::new()
-                    .secondary()
-                    .small()
-                    .width(Size::fill())
-                    .disabled(self.is_busy || active)
-                    .text(if active {
-                        "Active"
-                    } else {
-                        "Equip on Mojang"
-                    })
-                    .on_press(move |_| {
-                        let acc = account.clone();
-                        let skin_url = skin.url.clone();
-                        let skin_var = skin.variant.clone();
-                        let uid = uid.clone();
-                        run_cosmetic_task(busy, status, "Applied skin to Mojang account.", async move {
-                            let state = crate::launcher::state()?;
-                            let authed = state.auth.account_for_launch(acc.id).await?;
-                            let updated = set_skin_from_url(
-                                &state.services.requester,
-                                &authed.access_token,
-                                &skin_url,
-                                skin_var,
-                            )
-                            .await?;
-                            set_account_client_skin(&uid, None).await?;
-                            store_profile_view(&uid, updated).await;
-                            Ok(())
-                        });
-                    }),
-            )
+            .into_element();
+
+        cosmetic_item_shell(
+            self.grid,
+            format!("Mojang ({})", variant_label(&self.skin.variant)),
+            if active {
+                "Active on Profile".to_string()
+            } else {
+                "Mojang Profile Skin".to_string()
+            },
+            "Mojang",
+            active,
+            img_bytes,
+            [8, 8, 8, 8],
+            false,
+            None,
+            vec![action],
+        )
     }
 }
 
 #[derive(PartialEq)]
-struct SavedSkinCard {
+struct SavedSkinItem {
     key: DiffKey,
     account: CosmeticAccount,
     entry: SavedSkinEntry,
     is_microsoft: bool,
     active_client: bool,
+    grid: bool,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
 }
 
-impl KeyExt for SavedSkinCard {
+impl KeyExt for SavedSkinItem {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for SavedSkinCard {
+impl Component for SavedSkinItem {
     fn render(&self) -> impl IntoElement {
         let thumb = use_saved_asset_bytes(SavedAssetKind::Skin, &self.entry.file_name);
         let uid = self.account.uid.clone();
@@ -926,363 +1778,144 @@ impl Component for SavedSkinCard {
         let busy = self.busy;
         let status = self.status;
 
-        rect()
-            .vertical()
-            .width(Size::px(240.))
-            .spacing(10.)
-            .padding(Gaps::new_all(12.))
-            .corner_radius(rounded(12.))
-            .background(if self.active_client {
-                colors::brand_surface()
-            } else {
-                colors::component_bg()
+        let del_id = entry.id.clone();
+        let delete_btn = Button::new()
+            .ghost()
+            .icon()
+            .small()
+            .disabled(self.is_busy)
+            .tooltip("Delete skin")
+            .child(Icon::new(IconType::Trash01).size(14.).color(colors::fg_muted()))
+            .on_press(move |_| {
+                let del_id = del_id.clone();
+                run_cosmetic_task(busy, status, "Deleted saved skin.", async move {
+                    delete_saved_skin(&del_id).await
+                });
             })
-            .border(border_all_color(
-                1.,
-                if self.active_client {
-                    colors::brand()
-                } else {
-                    colors::component_border()
-                },
-            ))
-            .child(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Center)
-                    .spacing(10.)
-                    .child(PixelCropThumb {
-                        bytes: thumb,
-                        crop: [8, 8, 8, 8],
-                        width: 40.,
-                        height: 40.,
-                    })
-                    .child(
-                        rect()
-                            .vertical()
-                            .width(Size::flex(1.0))
-                            .min_width(Size::px(0.))
-                            .spacing(2.)
-                            .child(
-                                label()
-                                    .text(entry.name.clone())
-                                    .font_size(text_size(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .max_lines(1)
-                                    .color(colors::fg_primary()),
-                            )
-                            .child(
-                                label()
-                                    .text(format!("{} arms", variant_label(&entry.variant)))
-                                    .font_size(text_size(11.))
-                                    .color(colors::fg_muted()),
-                            ),
-                    )
-                    .child({
-                        let del_id = entry.id.clone();
-                        Button::new()
-                            .ghost()
-                            .icon()
-                            .small()
-                            .disabled(self.is_busy)
-                            .tooltip("Delete skin")
-                            .child(Icon::new(IconType::Trash01).size(14.).color(colors::fg_muted()))
-                            .on_press(move |_| {
-                                let del_id = del_id.clone();
-                                run_cosmetic_task(busy, status, "Deleted saved skin.", async move {
-                                    delete_saved_skin(&del_id).await
-                                });
-                            })
-                    }),
-            )
-            .child(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .content(Content::Flex)
-                    .spacing(6.)
-                    .maybe_child(self.is_microsoft.then(|| {
-                        let acc = account.clone();
-                        let file_name = entry.file_name.clone();
-                        let skin_var = entry.variant.clone();
+            .into_element();
+
+        let mut actions = Vec::new();
+        if self.is_microsoft {
+            let acc = account.clone();
+            let file_name = entry.file_name.clone();
+            let skin_var = entry.variant.clone();
+            let uid = uid.clone();
+            actions.push(
+                Button::new()
+                    .primary()
+                    .small()
+                    .maybe(self.grid, |b| b.width(Size::flex(1.0)))
+                    .disabled(self.is_busy)
+                    .text("Apply Mojang")
+                    .on_press(move |_| {
+                        let acc = acc.clone();
+                        let file_name = file_name.clone();
+                        let skin_var = skin_var.clone();
                         let uid = uid.clone();
-                        Button::new()
-                            .primary()
-                            .small()
-                            .width(Size::flex(1.0))
-                            .disabled(self.is_busy)
-                            .text("Apply to Mojang")
-                            .on_press(move |_| {
-                                let acc = acc.clone();
-                                let file_name = file_name.clone();
-                                let skin_var = skin_var.clone();
-                                let uid = uid.clone();
-                                run_cosmetic_task(busy, status, "Uploaded skin to Mojang account!", async move {
-                                    let Some(png) = read_saved_skin_bytes(&file_name).await else {
-                                        return Err(oneclient_core::LauncherError::SkinConfig(
-                                            "Saved skin file missing".to_string(),
-                                        ));
-                                    };
-                                    let dims = image::load_from_memory(&png).map(|img| (img.width(), img.height()));
-                                    if let Ok((w, h)) = dims
-                                        && !matches!((w, h), (64, 64) | (64, 32))
-                                    {
-                                        return Err(oneclient_core::LauncherError::SkinConfig(format!(
-                                            "Mojang accounts only accept 64x64 or 64x32 skins (this skin is {w}x{h}). Use Client-Side to equip HD skins in-game!"
-                                        )));
-                                    }
-                                    let state = crate::launcher::state()?;
-                                    let authed = state.auth.account_for_launch(acc.id).await?;
-                                    let updated = upload_skin(
-                                        &state.services.requester,
-                                        &authed.access_token,
-                                        png,
-                                        skin_var,
-                                    )
-                                    .await?;
-                                    set_account_client_skin(&uid, None).await?;
-                                    store_profile_view(&uid, updated).await;
-                                    Ok(())
-                                });
-                            })
-                            .into_element()
-                    }))
-                    .child({
-                        let uid = uid.clone();
-                        let choice = ClientSkinChoice {
-                            id: Some(entry.id.clone()),
-                            name: entry.name.clone(),
-                            file_name: entry.file_name.clone(),
-                            variant: entry.variant.clone(),
-                        };
-                        let active_client = self.active_client;
-                        let is_microsoft = self.is_microsoft;
-                        Button::new()
-                            .secondary()
-                            .small()
-                            .width(Size::flex(1.0))
-                            .disabled(self.is_busy || active_client)
-                            .text(if active_client {
-                                "Equipped (Client)"
-                            } else if is_microsoft {
-                                "Client-Side"
-                            } else {
-                                "Equip Skin"
-                            })
-                            .on_press(move |_| {
-                                let uid = uid.clone();
-                                let choice = choice.clone();
-                                run_cosmetic_task(busy, status, "Equipped client-side skin.", async move {
-                                    set_account_client_skin(&uid, Some(choice)).await
-                                });
-                            })
-                    }),
-            )
-    }
-}
-
-#[derive(PartialEq)]
-struct CapesTabPanel {
-    account: CosmeticAccount,
-    profile: Option<PlayerProfileView>,
-    local: AccountSkinSettings,
-    saved_capes: Vec<SavedCapeEntry>,
-    upload_name: State<String>,
-    is_busy: bool,
-    busy: State<bool>,
-    status: State<Option<StatusBanner>>,
-}
-
-impl Component for CapesTabPanel {
-    fn render(&self) -> impl IntoElement {
-        let alive = use_hook(try_consume_context::<AliveGuard>);
-        let is_microsoft = self.account.is_microsoft;
-        let uid = self.account.uid.clone();
-        let name_for_upload = self.upload_name;
-        let is_busy = self.is_busy;
-        let busy = self.busy;
-        let status = self.status;
-
-        let mut sections: Vec<Element> = Vec::new();
-
-        sections.push(section_title("Custom Uploaded Capes (Client-Side)"));
-        sections.push(
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .content(Content::Flex)
-                .cross_align(Alignment::Center)
-                .spacing(10.)
-                .padding(Gaps::new_all(12.))
-                .corner_radius(rounded(10.))
-                .background(colors::component_bg())
-                .border(border_all_color(1., colors::component_border()))
-                .child(
-                    rect().width(Size::flex(1.0)).min_width(Size::px(0.)).child(
-                        TextInput::new(self.upload_name)
-                            .placeholder("Optional cape name (PNG / WebP / JPEG)...")
-                            .height(Size::px(34.)),
-                    ),
-                )
-                .child(
-                    Button::new()
-                        .primary()
-                        .disabled(is_busy)
-                        .child(Icon::new(IconType::Plus).size(15.))
-                        .text("Upload Cape PNG")
-                        .on_press(move |_| {
-                            let draft = name_for_upload.read().clone();
-                            let u = uid.clone();
-                            pick_and_save_cape(
-                                draft,
-                                u,
-                                busy,
-                                status,
-                                name_for_upload,
-                                alive.clone(),
-                            );
-                        }),
-                )
-                .into_element(),
-        );
-
-        if !self.saved_capes.is_empty() {
-            let uid2 = self.account.uid.clone();
-            sections.push(
-                rect()
-                    .horizontal()
-                    .width(Size::fill())
-                    .content(Content::wrap_spacing(10.))
-                    .spacing(10.)
-                    .children(self.saved_capes.iter().map(|entry| {
-                        let active = self.local.client_cape.as_ref().is_some_and(|c| {
-                            c.kind == ClientCapeKind::Custom && c.id == entry.id
-                        });
-                        CustomCapeCard {
-                            key: DiffKey::from(&entry.id),
-                            uid: uid2.clone(),
-                            entry: entry.clone(),
-                            active,
-                            is_busy,
+                        run_cosmetic_task(
                             busy,
                             status,
-                        }
-                        .into_element()
-                    }))
+                            "Uploaded skin to Mojang account!",
+                            async move {
+                                let Some(png) = read_saved_skin_bytes(&file_name).await else {
+                                    return Err(oneclient_core::LauncherError::SkinConfig(
+                                        "Saved skin file missing".to_string(),
+                                    ));
+                                };
+                                let dims = image::load_from_memory(&png)
+                                    .map(|img| (img.width(), img.height()));
+                                if let Ok((w, h)) = dims
+                                    && !matches!((w, h), (64, 64) | (64, 32))
+                                {
+                                    return Err(oneclient_core::LauncherError::SkinConfig(
+                                        format!(
+                                            "Mojang accounts only accept 64x64 or 64x32 skins (this skin is {w}x{h}). Use Client-Side to equip HD skins in-game!"
+                                        ),
+                                    ));
+                                }
+                                let state = crate::launcher::state()?;
+                                let authed = state.auth.account_for_launch(acc.id).await?;
+                                let updated = upload_skin(
+                                    &state.services.requester,
+                                    &authed.access_token,
+                                    png,
+                                    skin_var,
+                                )
+                                .await?;
+                                set_account_client_skin(&uid, None).await?;
+                                store_profile_view(&uid, updated).await;
+                                Ok(())
+                            },
+                        );
+                    })
                     .into_element(),
             );
         }
 
-        if let Some(p) = &self.profile
-            && is_microsoft
-        {
-            sections.push(section_title("Your Owned Mojang Capes"));
-            if p.capes.is_empty() {
-                sections.push(
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new_all(12.))
-                        .corner_radius(rounded(10.))
-                        .background(colors::component_bg())
-                        .child(
-                            label()
-                                .text("This Microsoft account doesn't own any Mojang capes yet — pick any official cape for free below!")
-                                .font_size(text_size(12.))
-                                .color(colors::fg_secondary()),
-                        )
-                        .into_element(),
-                );
-            } else {
-                sections.push(
-                    rect()
-                        .horizontal()
-                        .width(Size::fill())
-                        .content(Content::wrap_spacing(10.))
-                        .spacing(10.)
-                        .children(p.capes.iter().map(|cape| {
-                            OwnedMojangCapeCard {
-                                key: DiffKey::from(&cape.id),
-                                account: self.account.clone(),
-                                cape: cape.clone(),
-                                mojang_is_authoritative: self.local.client_cape.is_none(),
-                                is_busy,
-                                busy,
-                                status,
-                            }
-                            .into_element()
-                        }))
-                        .into_element(),
-                );
-            }
-        }
-
-        let official_uid = self.account.uid.clone();
-        sections.push(section_title("Official Minecraft Capes (Free Client-Side)"));
-        sections.push(
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .content(Content::wrap_spacing(10.))
-                .spacing(10.)
-                .children(OFFICIAL_CAPES.iter().map(|preset| {
-                    let active = self.local.client_cape.as_ref().is_some_and(|c| {
-                        c.kind == ClientCapeKind::OfficialPreset && c.id == preset.id
+        let choice = ClientSkinChoice {
+            id: Some(entry.id.clone()),
+            name: entry.name.clone(),
+            file_name: entry.file_name.clone(),
+            variant: entry.variant.clone(),
+        };
+        let active_client = self.active_client;
+        actions.push(
+            Button::new()
+                .secondary()
+                .small()
+                .maybe(self.grid, |b| b.width(Size::flex(1.0)))
+                .disabled(self.is_busy || active_client)
+                .text(if active_client {
+                    "Equipped (Client)"
+                } else if self.is_microsoft {
+                    "Client-Side"
+                } else {
+                    "Equip Skin"
+                })
+                .on_press(move |_| {
+                    let uid = uid.clone();
+                    let choice = choice.clone();
+                    run_cosmetic_task(busy, status, "Equipped client-side skin.", async move {
+                        set_account_client_skin(&uid, Some(choice)).await
                     });
-                    OfficialCapeCard {
-                        key: DiffKey::from(&preset.id),
-                        uid: official_uid.clone(),
-                        preset,
-                        active,
-                        is_busy,
-                        busy,
-                        status,
-                    }
-                    .into_element()
-                }))
+                })
                 .into_element(),
         );
 
-        sections.push(
-            label()
-                .text("Note: Mojang changes apply across servers immediately. Free official and custom capes apply client-side in-game via CustomSkinLoader (Fabric, Forge, NeoForge, Quilt).")
-                .font_size(text_size(11.))
-                .color(colors::fg_muted())
-                .into_element(),
-        );
-
-        ScrollArea::new()
-            .width(Size::fill())
-            .height(Size::fill())
-            .scrollbar_gutter(true)
-            .child(
-                rect()
-                    .vertical()
-                    .width(Size::fill())
-                    .spacing(12.)
-                    .children(sections),
-            )
+        cosmetic_item_shell(
+            self.grid,
+            entry.name.clone(),
+            format!("{} arms", variant_label(&entry.variant)),
+            "Client",
+            active_client,
+            thumb,
+            [8, 8, 8, 8],
+            false,
+            Some(delete_btn),
+            actions,
+        )
     }
 }
 
 #[derive(PartialEq)]
-struct OwnedMojangCapeCard {
+struct OwnedMojangCapeItem {
     key: DiffKey,
     account: CosmeticAccount,
     cape: MojangCape,
     mojang_is_authoritative: bool,
+    grid: bool,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
 }
 
-impl KeyExt for OwnedMojangCapeCard {
+impl KeyExt for OwnedMojangCapeItem {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for OwnedMojangCapeCard {
+impl Component for OwnedMojangCapeItem {
     fn render(&self) -> impl IntoElement {
         let active = self.mojang_is_authoritative && self.cape.state == "ACTIVE";
         let img_query = use_cached_image(Some(self.cape.url.clone()), 256);
@@ -1293,56 +1926,63 @@ impl Component for OwnedMojangCapeCard {
         let busy = self.busy;
         let status = self.status;
 
-        cape_card_shell(
+        let action = Button::new()
+            .primary()
+            .small()
+            .maybe(self.grid, |b| b.width(Size::fill()))
+            .disabled(self.is_busy || active)
+            .text(if active { "Equipped" } else { "Equip on Mojang" })
+            .on_press(move |_| {
+                let acc = account.clone();
+                let cape_id = cape_id.clone();
+                let uid = uid.clone();
+                run_cosmetic_task(busy, status, "Equipped Mojang cape.", async move {
+                    let state = crate::launcher::state()?;
+                    let authed = state.auth.account_for_launch(acc.id).await?;
+                    let updated =
+                        select_cape(&state.services.requester, &authed.access_token, &cape_id)
+                            .await?;
+                    clear_account_client_cape(&uid).await?;
+                    store_profile_view(&uid, updated).await;
+                    Ok(())
+                });
+            })
+            .into_element();
+
+        cosmetic_item_shell(
+            self.grid,
             self.cape.alias.clone(),
-            "Mojang Owned".to_string(),
-            img_bytes,
+            "Mojang Owned Cape".to_string(),
+            "Mojang",
             active,
+            img_bytes,
+            [1, 1, 10, 16],
+            true,
             None,
-            Button::new()
-                .primary()
-                .small()
-                .width(Size::fill())
-                .disabled(self.is_busy || active)
-                .text(if active { "Equipped" } else { "Equip on Mojang" })
-                .on_press(move |_| {
-                    let acc = account.clone();
-                    let cape_id = cape_id.clone();
-                    let uid = uid.clone();
-                    run_cosmetic_task(busy, status, "Equipped Mojang cape.", async move {
-                        let state = crate::launcher::state()?;
-                        let authed = state.auth.account_for_launch(acc.id).await?;
-                        let updated =
-                            select_cape(&state.services.requester, &authed.access_token, &cape_id)
-                                .await?;
-                        clear_account_client_cape(&uid).await?;
-                        store_profile_view(&uid, updated).await;
-                        Ok(())
-                    });
-                })
-                .into_element(),
+            vec![action],
         )
     }
 }
 
 #[derive(PartialEq)]
-struct OfficialCapeCard {
+struct OfficialCapeItem {
     key: DiffKey,
     uid: String,
     preset: &'static OfficialCapePreset,
     active: bool,
+    grid: bool,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
 }
 
-impl KeyExt for OfficialCapeCard {
+impl KeyExt for OfficialCapeItem {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for OfficialCapeCard {
+impl Component for OfficialCapeItem {
     fn render(&self) -> impl IntoElement {
         let url = self.preset.texture_url();
         let img_query = use_cached_image(Some(url.clone()), 256);
@@ -1353,48 +1993,65 @@ impl Component for OfficialCapeCard {
         let busy = self.busy;
         let status = self.status;
 
-        cape_card_shell(
-            self.preset.name.to_string(),
-            format!("{} • Client-Side", self.preset.year_note),
-            img_bytes,
-            active,
-            None,
-            Button::new()
-                .secondary()
-                .small()
-                .width(Size::fill())
-                .disabled(self.is_busy || active)
-                .text(if active { "Equipped Free" } else { "Equip Free" })
-                .on_press(move |_| {
-                    let uid = uid.clone();
-                    run_cosmetic_task(busy, status, "Equipped official cape (client-side).", async move {
+        let action = Button::new()
+            .secondary()
+            .small()
+            .maybe(self.grid, |b| b.width(Size::fill()))
+            .disabled(self.is_busy || active)
+            .text(if active { "Equipped Free" } else { "Equip Free" })
+            .on_press(move |_| {
+                let uid = uid.clone();
+                run_cosmetic_task(
+                    busy,
+                    status,
+                    "Equipped official cape (client-side).",
+                    async move {
                         let state = crate::launcher::state()?;
-                        set_account_client_cape_official(&state.services.requester, &uid, preset_id).await
-                    });
-                })
-                .into_element(),
+                        set_account_client_cape_official(
+                            &state.services.requester,
+                            &uid,
+                            preset_id,
+                        )
+                        .await
+                    },
+                );
+            })
+            .into_element();
+
+        cosmetic_item_shell(
+            self.grid,
+            self.preset.name.to_string(),
+            self.preset.year_note.to_string(),
+            "Official Free",
+            active,
+            img_bytes,
+            [1, 1, 10, 16],
+            true,
+            None,
+            vec![action],
         )
     }
 }
 
 #[derive(PartialEq)]
-struct CustomCapeCard {
+struct CustomCapeItem {
     key: DiffKey,
     uid: String,
     entry: SavedCapeEntry,
     active: bool,
+    grid: bool,
     is_busy: bool,
     busy: State<bool>,
     status: State<Option<StatusBanner>>,
 }
 
-impl KeyExt for CustomCapeCard {
+impl KeyExt for CustomCapeItem {
     fn key_mut(&mut self) -> &mut DiffKey {
         &mut self.key
     }
 }
 
-impl Component for CustomCapeCard {
+impl Component for CustomCapeItem {
     fn render(&self) -> impl IntoElement {
         let thumb = use_saved_asset_bytes(SavedAssetKind::Cape, &self.entry.file_name);
         let del_id = self.entry.id.clone();
@@ -1419,109 +2076,48 @@ impl Component for CustomCapeCard {
             })
             .into_element();
 
-        cape_card_shell(
+        let action = Button::new()
+            .secondary()
+            .small()
+            .maybe(self.grid, |b| b.width(Size::fill()))
+            .disabled(self.is_busy || active)
+            .text(if active { "Equipped" } else { "Equip Cape" })
+            .on_press(move |_| {
+                let uid = uid.clone();
+                let cape_id = cape_id.clone();
+                run_cosmetic_task(
+                    busy,
+                    status,
+                    "Equipped custom cape (client-side).",
+                    async move { set_account_client_cape_custom(&uid, &cape_id).await },
+                );
+            })
+            .into_element();
+
+        cosmetic_item_shell(
+            self.grid,
             self.entry.name.clone(),
-            "Custom • Client-Side".to_string(),
-            thumb,
+            "Custom Uploaded Cape".to_string(),
+            "Client",
             active,
+            thumb,
+            [1, 1, 10, 16],
+            true,
             Some(delete_btn),
-            Button::new()
-                .secondary()
-                .small()
-                .width(Size::fill())
-                .disabled(self.is_busy || active)
-                .text(if active { "Equipped" } else { "Equip Cape" })
-                .on_press(move |_| {
-                    let uid = uid.clone();
-                    let cape_id = cape_id.clone();
-                    run_cosmetic_task(busy, status, "Equipped custom cape (client-side).", async move {
-                        set_account_client_cape_custom(&uid, &cape_id).await
-                    });
-                })
-                .into_element(),
+            vec![action],
         )
     }
 }
 
-fn cape_card_shell(
-    title: String,
-    subtitle: String,
-    thumb: Option<Bytes>,
-    active: bool,
-    header_action: Option<Element>,
-    action: Element,
-) -> Element {
-    rect()
-        .vertical()
-        .width(Size::px(220.))
-        .spacing(10.)
-        .padding(Gaps::new_all(12.))
-        .corner_radius(rounded(12.))
-        .background(if active {
-            colors::brand_surface()
-        } else {
-            colors::component_bg()
-        })
-        .border(border_all_color(
-            1.,
-            if active {
-                colors::brand()
-            } else {
-                colors::component_border()
-            },
-        ))
-        .child(
-            rect()
-                .horizontal()
-                .width(Size::fill())
-                .content(Content::Flex)
-                .cross_align(Alignment::Center)
-                .spacing(10.)
-                .child(PixelCropThumb {
-                    bytes: thumb,
-                    crop: [1, 1, 10, 16],
-                    width: 30.,
-                    height: 48.,
-                })
-                .child(
-                    rect()
-                        .vertical()
-                        .width(Size::flex(1.0))
-                        .min_width(Size::px(0.))
-                        .spacing(2.)
-                        .child(
-                            label()
-                                .text(title)
-                                .font_size(text_size(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .max_lines(1)
-                                .color(colors::fg_primary()),
-                        )
-                        .child(
-                            label()
-                                .text(subtitle)
-                                .font_size(text_size(11.))
-                                .max_lines(1)
-                                .color(if active {
-                                    colors::brand_light()
-                                } else {
-                                    colors::fg_muted()
-                                }),
-                        ),
-                )
-                .maybe_child(header_action),
-        )
-        .child(action)
-        .into_element()
+fn short_kind_label(account: &MinecraftAccount) -> &'static str {
+    match account.kind {
+        AccountKind::Microsoft => "Microsoft",
+        AccountKind::Offline => "Offline",
+    }
 }
 
-fn section_title(title: &str) -> Element {
-    label()
-        .text(title.to_string())
-        .font_size(text_size(13.))
-        .font_weight(FontWeight::SEMI_BOLD)
-        .color(colors::fg_secondary())
-        .into_element()
+fn matches_needle(haystack: &str, needle: &str) -> bool {
+    needle.is_empty() || haystack.to_lowercase().contains(needle)
 }
 
 fn variant_label(v: &SkinVariant) -> &'static str {
@@ -1830,16 +2426,17 @@ mod tests {
     }
 
     #[test]
-    fn switching_between_skins_and_capes_panels_does_not_panic() {
+    fn switching_tabs_and_layouts_renders_clean_sections() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
 
         fn app() -> Element {
             let mut tab = use_state(|| SkinsTab::Skins);
-            let upload_name = use_state(String::new);
-            let variant = use_state(|| SkinVariant::Classic);
+            let layout = use_state(|| ViewLayout::Grid);
+            let query = use_state(String::new);
             let busy = use_state(|| false);
             let status = use_state(|| None::<StatusBanner>);
+            let show_upload = use_state(|| None::<UploadKind>);
             let account = CosmeticAccount {
                 id: uuid::Uuid::nil(),
                 uid: uuid::Uuid::nil().hyphenated().to_string(),
@@ -1847,65 +2444,45 @@ mod tests {
             };
 
             let active = *tab.read();
+            let grid = *layout.read() == ViewLayout::Grid;
+            let tabs = SkinsTab::ALL.map(|value| {
+                TabItem::new(value.label(), active == value).on_press(move |_| tab.set(value))
+            });
+            let sections = build_catalog_sections(
+                &account,
+                None,
+                &AccountSkinSettings::default(),
+                &[],
+                &[],
+                active,
+                SourceFilter::All,
+                VariantFilter::All,
+                "",
+                grid,
+                2,
+                if grid { CARD_HEIGHT_PX } else { ROW_HEIGHT_PX },
+                CARD_GAP_PX,
+                false,
+                busy,
+                status,
+                show_upload,
+            );
+
             rect()
                 .vertical()
                 .width(Size::px(900.))
                 .height(Size::px(700.))
+                .padding(PAGE_PADDING)
+                .spacing(16.)
+                .child(page_header(active, false, show_upload))
+                .child(toolbar(tabs, query, Some(layout_toggle(layout))))
                 .child(
-                    rect()
-                        .width(Size::px(120.))
-                        .height(Size::px(40.))
-                        .on_press(move |_| {
-                            let next = match *tab.peek() {
-                                SkinsTab::Skins => SkinsTab::Capes,
-                                SkinsTab::Capes => SkinsTab::Skins,
-                            };
-                            tab.set(next);
-                        })
-                        .child(label().text("SwitchTab")),
+                    ScrollArea::new()
+                        .width(Size::fill())
+                        .height(Size::flex(1.0))
+                        .spacing(18.)
+                        .children(sections),
                 )
-                .child(
-                    PlayerModel::new(uuid::Uuid::nil().to_string())
-                        .width(Size::px(120.))
-                        .height(Size::px(180.))
-                        .yaw(if active == SkinsTab::Capes {
-                            PREVIEW_YAW_BACK
-                        } else {
-                            PREVIEW_YAW_FRONT
-                        }),
-                )
-                .child(PixelCropThumb {
-                    bytes: Some(test_png(64, 32)),
-                    crop: [1, 1, 10, 16],
-                    width: 30.,
-                    height: 48.,
-                })
-                .child(match active {
-                    SkinsTab::Skins => SkinsTabPanel {
-                        account,
-                        profile: None,
-                        local: AccountSkinSettings::default(),
-                        saved_skins: Vec::new(),
-                        upload_name,
-                        chosen_variant: variant.read().clone(),
-                        variant,
-                        is_busy: false,
-                        busy,
-                        status,
-                    }
-                    .into_element(),
-                    SkinsTab::Capes => CapesTabPanel {
-                        account,
-                        profile: None,
-                        local: AccountSkinSettings::default(),
-                        saved_capes: Vec::new(),
-                        upload_name,
-                        is_busy: false,
-                        busy,
-                        status,
-                    }
-                    .into_element(),
-                })
                 .into_element()
         }
 
@@ -1913,54 +2490,34 @@ mod tests {
         for _ in 0..3 {
             test.sync_and_update();
         }
-        assert!(test.find(|_, el| {
-            Label::try_downcast(el).filter(|l| l.text == "Saved Custom Skins")
-        }).is_some());
-        let skin_upload_area = test
-            .find(|node, el| {
-                Label::try_downcast(el)
-                    .filter(|l| l.text == "Upload PNG")
-                    .map(|_| node.layout().area)
-            })
-            .expect("Upload PNG button must render");
         assert!(
-            skin_upload_area.width() > 40.
-                && skin_upload_area.height() >= 14.
-                && skin_upload_area.max_x() <= 900.
-                && skin_upload_area.max_y() <= 700.,
-            "Upload PNG must lie inside viewport, got {skin_upload_area:?}"
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "Skins & Capes"))
+                .is_some()
+        );
+        assert!(
+            test.find(|_, el| {
+                Label::try_downcast(el).filter(|l| l.text == "Custom Uploaded Skins")
+            })
+            .is_some()
         );
 
-        test.click_cursor((25., 20.));
+        let capes_tab = test
+            .find(|node, el| {
+                Label::try_downcast(el)
+                    .filter(|l| l.text == "Capes")
+                    .map(|_| node.layout().area)
+            })
+            .expect("Capes tab must render");
+        test.click_cursor((f64::from(capes_tab.center().x), f64::from(capes_tab.center().y)));
         for _ in 0..3 {
             test.sync_and_update();
         }
-        assert!(test.find(|_, el| {
-            Label::try_downcast(el)
-                .filter(|l| l.text == "Official Minecraft Capes (Free Client-Side)")
-        }).is_some());
-        let cape_upload_area = test
-            .find(|node, el| {
-                Label::try_downcast(el)
-                    .filter(|l| l.text == "Upload Cape PNG")
-                    .map(|_| node.layout().area)
-            })
-            .expect("Upload Cape PNG button must render");
         assert!(
-            cape_upload_area.width() > 40.
-                && cape_upload_area.height() >= 14.
-                && cape_upload_area.max_x() <= 900.
-                && cape_upload_area.max_y() <= 700.,
-            "Upload Cape PNG must lie inside viewport without scrolling, got {cape_upload_area:?}"
+            test.find(|_, el| {
+                Label::try_downcast(el).filter(|l| l.text == "Official Minecraft Capes")
+            })
+            .is_some()
         );
-
-        test.click_cursor((25., 20.));
-        for _ in 0..3 {
-            test.sync_and_update();
-        }
-        assert!(test.find(|_, el| {
-            Label::try_downcast(el).filter(|l| l.text == "Saved Custom Skins")
-        }).is_some());
     }
 
     #[test]
@@ -1969,14 +2526,13 @@ mod tests {
         let _guard = rt.enter();
 
         fn app() -> Element {
-            let upload_name = use_state(String::new);
-            let variant = use_state(|| SkinVariant::Classic);
             let busy = use_state(|| false);
             let status = use_state(|| {
                 Some(StatusBanner::Success(
                     "Uploaded and equipped custom skin (client-side).".to_string(),
                 ))
             });
+            let show_upload = use_state(|| None::<UploadKind>);
             let account = CosmeticAccount {
                 id: uuid::Uuid::nil(),
                 uid: uuid::Uuid::nil().hyphenated().to_string(),
@@ -1999,26 +2555,33 @@ mod tests {
                 client_cape: None,
             };
 
+            let sections = build_catalog_sections(
+                &account,
+                None,
+                &local,
+                &[entry],
+                &[],
+                SkinsTab::All,
+                SourceFilter::All,
+                VariantFilter::All,
+                "",
+                true,
+                2,
+                CARD_HEIGHT_PX,
+                CARD_GAP_PX,
+                false,
+                busy,
+                status,
+                show_upload,
+            );
+
             rect()
                 .vertical()
                 .width(Size::px(900.))
                 .height(Size::px(700.))
-                .maybe_child(status.read().as_ref().map(status_banner))
-                .child(
-                    SkinsTabPanel {
-                        account,
-                        profile: None,
-                        local,
-                        saved_skins: vec![entry],
-                        upload_name,
-                        chosen_variant: variant.read().clone(),
-                        variant,
-                        is_busy: false,
-                        busy,
-                        status,
-                    }
-                    .into_element(),
-                )
+                .spacing(12.)
+                .maybe_child(status.read().as_ref().map(|b| status_banner(b, status)))
+                .child(rect().vertical().width(Size::fill()).children(sections))
                 .into_element()
         }
 
@@ -2026,11 +2589,13 @@ mod tests {
         for _ in 0..5 {
             test.sync_and_update();
         }
-        assert!(test.find(|_, el| {
-            Label::try_downcast(el).filter(|l| l.text == "Uploaded Skin")
-        }).is_some());
-        assert!(test.find(|_, el| {
-            Label::try_downcast(el).filter(|l| l.text == "Equipped (Client)")
-        }).is_some());
+        assert!(
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "Uploaded Skin"))
+                .is_some()
+        );
+        assert!(
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "Equipped (Client)"))
+                .is_some()
+        );
     }
 }

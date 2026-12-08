@@ -325,6 +325,22 @@ impl RequestClient {
         self.send_json(reqwest::Method::GET, parsed, None, extra_headers)
             .await
     }
+
+    pub async fn get_text(&self, url: &str) -> Result<(String, String), RequestError> {
+        let parsed: reqwest::Url = url.parse()?;
+        let res = self.send(reqwest::Request::new(reqwest::Method::GET, parsed)).await?;
+        let status = res.status();
+        let final_url = res.url().to_string();
+        let bytes = res.bytes().await?;
+        if !status.is_success() {
+            return Err(RequestError::HttpStatus {
+                status: status.as_u16(),
+                url: final_url,
+                snippet: body_snippet(&bytes),
+            });
+        }
+        Ok((final_url, String::from_utf8_lossy(&bytes).into_owned()))
+    }
 }
 
 #[cfg(test)]

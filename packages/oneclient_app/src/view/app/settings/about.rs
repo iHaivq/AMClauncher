@@ -9,7 +9,7 @@ use crate::components::{Button, Icon, IconType, brand_mark};
 use crate::i18n::{t, tf};
 use crate::layout::SearchItem;
 use crate::theme::{self, colors, rounded, text_size};
-use crate::updater::{UpdateCheckOutcome, check_for_updates_now};
+use crate::updater::{UpdateCheckOutcome, available_update, check_for_updates_now};
 
 const UPSTREAM_ONELAUNCHER_URL: &str = "https://github.com/Polyfrost/OneLauncher";
 
@@ -19,7 +19,10 @@ pub struct SettingsAbout;
 impl Component for SettingsAbout {
     fn render(&self) -> impl IntoElement {
         let mut checking = use_state(|| false);
-        let mut update_status = use_state(|| None::<String>);
+        let mut update_status = use_state(|| {
+            available_update()
+                .map(|u| tf("oneclient.settings.about.updates.available", &[&u.version]))
+        });
         let alive = use_hook(|| Rc::new(Cell::new(true)));
         let alive_drop = Rc::clone(&alive);
         use_drop(move || {

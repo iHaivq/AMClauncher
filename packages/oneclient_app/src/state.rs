@@ -1,7 +1,7 @@
 //! [`AppChannel`] gives per-concern subscription a single `watch` channel woke every
 //! consumer and deep-cloned the inbox on every event
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use freya::radio::RadioChannel;
@@ -45,6 +45,7 @@ pub struct AppState {
     /// stays a plain state machine with no channels of its own
     pub inbox: Vec<InboxEntry>,
     pub prompt: Option<PendingPrompt>,
+    pub prompt_queue: VecDeque<PendingPrompt>,
     pub center_open: bool,
     pub game: GameState,
     pub account_switcher_open: bool,

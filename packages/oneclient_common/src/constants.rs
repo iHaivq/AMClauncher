@@ -54,12 +54,12 @@ pub const DISCORD_RPC_ICON_URL: &str =
     "https://raw.githubusercontent.com/iHaivq/AMClauncher/main/packages/oneclient_app/icons/512x512.png";
 pub const DISCORD_URL: &str = "https://discord.gg/xBegeUGEx2";
 
-pub const RELEASE_VERSION: &str = "beta0.8";
+pub const RELEASE_VERSION: &str = "1.0";
 
 pub const SENTRY_DSN: Option<&str> = option_env!("AMC_SENTRY_DSN");
 
 pub const LAUNCHER_LABEL: &str = concat!(
-    "AMC Launcher beta0.8",
+    "AMC Launcher 1.0",
     cfg_select! {
         debug_assertions => " (debug)",
         _ => " (release)"

@@ -1101,12 +1101,14 @@ impl Actions {
     }
 
     fn reply_to_prompt(&self, answer: Option<Answer>) {
-        let taken = self
-            .station
-            .clone()
-            .write_channel(AppChannel::Notifications)
-            .prompt
-            .take();
+        let taken = {
+            let mut guard = self.station.clone().write_channel(AppChannel::Notifications);
+            let taken = guard.prompt.take();
+            if let Some(next) = guard.prompt_queue.pop_front() {
+                guard.prompt = Some(next);
+            }
+            taken
+        };
 
         if let Some(PendingPrompt {
             reply_tx: Some(reply_tx),

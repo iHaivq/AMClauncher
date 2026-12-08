@@ -2,7 +2,7 @@
 
 <img src=".github/media/RepoBanner.png" alt="AMC Launcher Banner" />
 
-# AMC Launcher (`beta0.8`)
+# AMC Launcher (`1.0`)
 
 **AMC Launcher** by **AMC Studio** — an Obsidian & Gold performance-focused Minecraft launcher, forked from [**OneClient / OneLauncher**](https://github.com/Polyfrost/OneLauncher) (GPL-3.0-only).
 
@@ -24,7 +24,7 @@ Need help or want to report a bug? Join our Discord support server: **https://di
 ## Running & Building (Windows)
 
 ### Quick Launch
-Download **`AMC-Launcher-beta0.8-windows-x86_64.zip`** from Releases, extract, and run **`AMC Launcher.exe`**.
+Download **`AMC-Launcher-1.0-windows-x86_64.zip`** from Releases, extract, and run **`AMC Launcher.exe`**.
 
 From the source workspace, run [`run-amc-launcher.bat`](./run-amc-launcher.bat) to start the release build (`dist\AMC Launcher.exe` or `target\release\oneclient_app.exe`).
 
@@ -45,10 +45,10 @@ Optional build-time environment overrides:
 ## Running & Building (Linux)
 
 ### Quick Launch
-Download one of the Linux `beta0.8` packages from Releases:
-- **AppImage**: `chmod +x AMC-Launcher-beta0.8-linux-x86_64.AppImage && ./AMC-Launcher-beta0.8-linux-x86_64.AppImage`
-- **Debian / Ubuntu (`.deb`)**: `sudo apt install ./AMC-Launcher-beta0.8-linux-x86_64.deb`
-- **Portable Tarball (`.tar.gz`)**: extract `AMC-Launcher-beta0.8-linux-x86_64.tar.gz` and run `./amc-launcher` (or `./install.sh` to install desktop entry, icons, and `oneclient://` handler into `~/.local`)
+Download one of the Linux `1.0` packages from Releases:
+- **AppImage**: `chmod +x AMC-Launcher-1.0-linux-x86_64.AppImage && ./AMC-Launcher-1.0-linux-x86_64.AppImage`
+- **Debian / Ubuntu (`.deb`)**: `sudo apt install ./AMC-Launcher-1.0-linux-x86_64.deb`
+- **Portable Tarball (`.tar.gz`)**: extract `AMC-Launcher-1.0-linux-x86_64.tar.gz` and run `./amc-launcher` (or `./install.sh` to install desktop entry, icons, and `oneclient://` handler into `~/.local`)
 
 ### Build From Source
 ```bash

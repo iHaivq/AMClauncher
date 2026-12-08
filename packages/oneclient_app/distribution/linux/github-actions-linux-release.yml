@@ -6,7 +6,7 @@ on:
       release_tag:
         description: GitHub Release tag to attach Linux assets to
         required: false
-        default: beta0.8
+        default: "1.0"
       upload_release:
         description: Upload packaged Linux assets to the GitHub Release
         required: false
@@ -80,7 +80,7 @@ jobs:
           log_file="$(find "$smoke_home/.local/share/AMC/AMCLauncher/logs" -type f -name '*.log' | head -n1)"
           echo "=== Log with D-Bus ($log_file) ==="
           cat "$log_file"
-          grep -q "AMC Launcher beta0.8 (release) on linux x86_64" "$log_file"
+          grep -q "AMC Launcher 1.0 (release) on linux x86_64" "$log_file"
           grep -q "database ready" "$log_file"
 
           no_dbus_home="$(mktemp -d)"
@@ -110,18 +110,18 @@ jobs:
           test -n "$deb_file"
           test -n "$appimage_file"
 
-          cp "$deb_file" dist/AMC-Launcher-beta0.8-linux-x86_64.deb
-          cp "$appimage_file" dist/AMC-Launcher-beta0.8-linux-x86_64.AppImage
-          chmod 0755 dist/AMC-Launcher-beta0.8-linux-x86_64.AppImage
+          cp "$deb_file" dist/AMC-Launcher-1.0-linux-x86_64.deb
+          cp "$appimage_file" dist/AMC-Launcher-1.0-linux-x86_64.AppImage
+          chmod 0755 dist/AMC-Launcher-1.0-linux-x86_64.AppImage
 
-          dpkg-deb --info dist/AMC-Launcher-beta0.8-linux-x86_64.deb
-          dpkg-deb --contents dist/AMC-Launcher-beta0.8-linux-x86_64.deb | head -n 40
+          dpkg-deb --info dist/AMC-Launcher-1.0-linux-x86_64.deb
+          dpkg-deb --contents dist/AMC-Launcher-1.0-linux-x86_64.deb | head -n 40
 
           extract_dir="$(mktemp -d)"
           trap 'rm -rf "$extract_dir"' EXIT
           (
             cd "$extract_dir"
-            "$GITHUB_WORKSPACE/dist/AMC-Launcher-beta0.8-linux-x86_64.AppImage" --appimage-extract >/dev/null
+            "$GITHUB_WORKSPACE/dist/AMC-Launcher-1.0-linux-x86_64.AppImage" --appimage-extract >/dev/null
             test -x squashfs-root/AppRun
             ls -la squashfs-root
             app_home="$extract_dir/home"
@@ -141,9 +141,9 @@ jobs:
         with:
           name: amc-launcher-linux-x86_64
           path: |
-            dist/AMC-Launcher-beta0.8-linux-x86_64.tar.gz
-            dist/AMC-Launcher-beta0.8-linux-x86_64.deb
-            dist/AMC-Launcher-beta0.8-linux-x86_64.AppImage
+            dist/AMC-Launcher-1.0-linux-x86_64.tar.gz
+            dist/AMC-Launcher-1.0-linux-x86_64.deb
+            dist/AMC-Launcher-1.0-linux-x86_64.AppImage
 
       - name: Attach Linux assets to GitHub Release
         if: ${{ inputs.upload_release }}
@@ -151,8 +151,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ inputs.release_tag }}" \
-            dist/AMC-Launcher-beta0.8-linux-x86_64.tar.gz \
-            dist/AMC-Launcher-beta0.8-linux-x86_64.deb \
-            dist/AMC-Launcher-beta0.8-linux-x86_64.AppImage \
+            dist/AMC-Launcher-1.0-linux-x86_64.tar.gz \
+            dist/AMC-Launcher-1.0-linux-x86_64.deb \
+            dist/AMC-Launcher-1.0-linux-x86_64.AppImage \
             --clobber
           gh release view "${{ inputs.release_tag }}" --json tagName,assets
