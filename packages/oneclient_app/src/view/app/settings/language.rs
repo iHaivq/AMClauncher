@@ -95,7 +95,7 @@ inventory::submit! {
         description: "oneclient.layout.search.language.select.description",
         keywords: &[
             "language", "locale", "english", "spanish", "french", "german", "russian",
-            "japanese", "chinese",
+            "japanese", "chinese", "arabic", "العربية", "عربي",
         ],
         route: Route::SettingsLanguage {},
     }

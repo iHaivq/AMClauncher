@@ -27,7 +27,7 @@ $env:INCLUDE = "$xwin\crt\include;$xwin\sdk\include\ucrt;$xwin\sdk\include\um;$x
 $env:LIB = "$xwin\crt\lib\x86_64;$xwin\sdk\lib\ucrt\x86_64;$xwin\sdk\lib\um\x86_64"
 $env:CFLAGS_x86_64_pc_windows_msvc = "--target=x86_64-pc-windows-msvc -imsvc$xwin/crt/include -imsvc$xwin/sdk/include/ucrt -imsvc$xwin/sdk/include/um -imsvc$xwin/sdk/include/shared"
 $env:CXXFLAGS_x86_64_pc_windows_msvc = $env:CFLAGS_x86_64_pc_windows_msvc
-$env:RUSTFLAGS = "-C link-arg=/STACK:8388608 -L native=$xwin\crt\lib\x86_64 -L native=$xwin\sdk\lib\ucrt\x86_64 -L native=$xwin\sdk\lib\um\x86_64"
+$env:RUSTFLAGS = "-C link-arg=/STACK:8388608 -C target-feature=+crt-static -C target-cpu=x86-64 -L native=$xwin\crt\lib\x86_64 -L native=$xwin\sdk\lib\ucrt\x86_64 -L native=$xwin\sdk\lib\um\x86_64"
 
 Set-Location $PSScriptRoot
 

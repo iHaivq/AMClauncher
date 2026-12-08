@@ -14,7 +14,7 @@ fn main() {
         res.set("OriginalFilename", "AMC Launcher.exe");
         res.set("InternalName", "amc_launcher");
         res.set("FileVersion", &file_version);
-        res.set("ProductVersion", "1.0");
+        res.set("ProductVersion", "1.0 patch 1");
 
         res.compile()
             .expect("failed to embed Windows icon resource");

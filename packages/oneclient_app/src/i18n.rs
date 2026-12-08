@@ -9,6 +9,10 @@ pub(crate) static EN_US: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../lang/en_us.json")).expect("lang/en_us.json is valid")
 });
 
+static AR_SA: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../lang/ar_sa.json")).expect("lang/ar_sa.json is valid")
+});
+
 static ACTIVE: RwLock<Option<&'static HashMap<String, String>>> = RwLock::new(None);
 
 thread_local! {
@@ -23,14 +27,34 @@ pub fn source() -> &'static HashMap<String, String> {
     &EN_US
 }
 
+pub fn bundled_codes() -> &'static [&'static str] {
+    &["ar_SA"]
+}
+
+pub fn bundled(code: &str) -> Option<&'static HashMap<String, String>> {
+    match code {
+        "ar_SA" => Some(&AR_SA),
+        _ => None,
+    }
+}
+
+pub fn bundled_coverage(code: &str) -> Option<u32> {
+    let table = bundled(code)?;
+    Some(((table.len() * 100) / EN_US.len().max(1)).min(100) as u32)
+}
+
 pub fn install(table: Option<HashMap<String, String>>) {
     let table = table.map(|table| &*Box::leak(Box::new(table)));
     *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = table;
 }
 
+pub fn install_static(table: Option<&'static HashMap<String, String>>) {
+    *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = table;
+}
+
 pub fn coverage() -> Option<u32> {
     let active = (*ACTIVE.read().unwrap_or_else(|e| e.into_inner()))?;
-    Some((active.len() * 100 / EN_US.len().max(1)) as u32)
+    Some(((active.len() * 100) / EN_US.len().max(1)).min(100) as u32)
 }
 
 pub fn arity(text: &str) -> usize {
@@ -185,6 +209,32 @@ mod tests {
         assert!(
             unused.is_empty(),
             "keys in en_us.json never used: {unused:?}"
+        );
+    }
+
+    #[test]
+    fn arabic_translation_covers_all_en_us_keys_with_matching_arity() {
+        let missing: Vec<_> = EN_US
+            .keys()
+            .filter(|k| !AR_SA.contains_key(k.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "keys missing from ar_sa.json ({}): {:?}",
+            missing.len(),
+            &missing[..missing.len().min(10)]
+        );
+
+        let mismatched: Vec<_> = EN_US
+            .iter()
+            .filter_map(|(key, en)| {
+                let ar = AR_SA.get(key)?;
+                (arity(ar) != arity(en) || ar.trim().is_empty()).then_some(key)
+            })
+            .collect();
+        assert!(
+            mismatched.is_empty(),
+            "ar_sa.json keys with mismatched placeholders or empty text: {mismatched:?}"
         );
     }
 }

@@ -30,6 +30,7 @@ use crate::hooks::{
     use_current_account, use_local_account_cosmetics, use_set_default_account, use_skins_library,
     use_view_state,
 };
+use crate::i18n::{t, tf};
 use crate::layout::SearchItem;
 use crate::routes::Route;
 use crate::theme::{colors, rounded, text_size};
@@ -69,9 +70,9 @@ impl SkinsTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Skins => "Skins",
-            Self::Capes => "Capes",
+            Self::All => t("oneclient.skins.tabs.all"),
+            Self::Skins => t("oneclient.skins.tabs.skins"),
+            Self::Capes => t("oneclient.skins.tabs.capes"),
         }
     }
 
@@ -102,10 +103,10 @@ impl SourceFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All sources",
-            Self::Mojang => "Mojang Account",
-            Self::Uploaded => "Uploaded",
-            Self::Official => "Official Free",
+            Self::All => t("oneclient.skins.filter.source.all"),
+            Self::Mojang => t("oneclient.skins.filter.source.mojang"),
+            Self::Uploaded => t("oneclient.skins.filter.source.uploaded"),
+            Self::Official => t("oneclient.skins.filter.source.official"),
         }
     }
 
@@ -130,9 +131,9 @@ impl VariantFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::All => "All models",
-            Self::Classic => "Classic",
-            Self::Slim => "Slim",
+            Self::All => t("oneclient.skins.filter.model.all"),
+            Self::Classic => t("oneclient.skins.model.classic"),
+            Self::Slim => t("oneclient.skins.model.slim"),
         }
     }
 
@@ -266,7 +267,7 @@ impl Component for Skins {
                 .height(Size::fill())
                 .center()
                 .child(centered_note(
-                    "Sign in with Microsoft or create an Offline account in Settings -> Accounts to manage skins and capes.",
+                    t("oneclient.skins.no_account"),
                 ))
                 .into_element();
         };
@@ -325,7 +326,7 @@ impl Component for Skins {
                     active_source != SourceFilter::All || active_variant != VariantFilter::All,
                 )
                 .section(
-                    "Source",
+                    t("oneclient.skins.filter.source"),
                     SourceFilter::ALL.map(|opt| {
                         FilterOption::new(opt.label(), active_source == opt, move |()| {
                             source_filter.set(opt);
@@ -333,7 +334,7 @@ impl Component for Skins {
                     }),
                 )
                 .section(
-                    "Skin Model",
+                    t("oneclient.skins.filter.model"),
                     VariantFilter::ALL.map(|opt| {
                         FilterOption::new(opt.label(), active_variant == opt, move |()| {
                             variant_filter.set(opt);
@@ -503,8 +504,8 @@ fn build_catalog_sections(
 
             if !cards.is_empty() {
                 sections.push(section_block(
-                    "Mojang Account Skins",
-                    "Synced directly to your Microsoft profile",
+                    t("oneclient.skins.section.mojang_skins.title"),
+                    t("oneclient.skins.section.mojang_skins.caption"),
                     fixed_grid(cards, columns, item_height, gap),
                 ));
             }
@@ -539,8 +540,8 @@ fn build_catalog_sections(
 
             if !cards.is_empty() {
                 sections.push(section_block(
-                    "Custom Uploaded Skins",
-                    "Applied client-side or uploadable to your Mojang account",
+                    t("oneclient.skins.section.uploaded_skins.title"),
+                    t("oneclient.skins.section.uploaded_skins.caption"),
                     fixed_grid(cards, columns, item_height, gap),
                 ));
             } else if needle.is_empty()
@@ -548,11 +549,11 @@ fn build_catalog_sections(
                 && variant_filter == VariantFilter::All
             {
                 sections.push(section_block(
-                    "Custom Uploaded Skins",
-                    "No uploaded skins yet",
+                    t("oneclient.skins.section.uploaded_skins.title"),
+                    t("oneclient.skins.section.uploaded_skins.empty_caption"),
                     empty_upload_prompt(
-                        "Upload a custom skin (64x64, 64x32, or HD PNG/WebP/JPEG) to equip client-side or upload to Mojang.",
-                        "Upload Skin",
+                        t("oneclient.skins.section.uploaded_skins.empty_body"),
+                        t("oneclient.skins.action.upload_skin"),
                         is_busy,
                         move |_| show_upload.set(Some(UploadKind::Skin)),
                     ),
@@ -587,8 +588,8 @@ fn build_catalog_sections(
 
             if !cards.is_empty() {
                 sections.push(section_block(
-                    "Custom Uploaded Capes",
-                    "Loaded client-side across servers and offline play",
+                    t("oneclient.skins.section.uploaded_capes.title"),
+                    t("oneclient.skins.section.uploaded_capes.caption"),
                     fixed_grid(cards, columns, item_height, gap),
                 ));
             }
@@ -620,8 +621,8 @@ fn build_catalog_sections(
 
             if !cards.is_empty() {
                 sections.push(section_block(
-                    "Your Owned Mojang Capes",
-                    "Official capes unlocked on your Microsoft account",
+                    t("oneclient.skins.section.mojang_capes.title"),
+                    t("oneclient.skins.section.mojang_capes.caption"),
                     fixed_grid(cards, columns, item_height, gap),
                 ));
             }
@@ -653,8 +654,8 @@ fn build_catalog_sections(
 
             if !cards.is_empty() {
                 sections.push(section_block(
-                    "Official Minecraft Capes",
-                    "Free client-side capes applied in-game via CustomSkinLoader",
+                    t("oneclient.skins.section.official_capes.title"),
+                    t("oneclient.skins.section.official_capes.caption"),
                     fixed_grid(cards, columns, item_height, gap),
                 ));
             }
@@ -664,7 +665,7 @@ fn build_catalog_sections(
     if sections.is_empty() {
         sections.push(
             label()
-                .text("No skins or capes matched your current search or filters.")
+                .text(t("oneclient.skins.empty_filter"))
                 .font_size(text_size(13.))
                 .color(colors::fg_secondary())
                 .into_element(),
@@ -680,8 +681,8 @@ fn page_header(
     mut show_upload: State<Option<UploadKind>>,
 ) -> impl IntoElement {
     let (btn_label, upload_kind) = match active_tab {
-        SkinsTab::Capes => ("Upload Cape", UploadKind::Cape),
-        SkinsTab::All | SkinsTab::Skins => ("Upload Skin", UploadKind::Skin),
+        SkinsTab::Capes => (t("oneclient.skins.action.upload_cape"), UploadKind::Cape),
+        SkinsTab::All | SkinsTab::Skins => (t("oneclient.skins.action.upload_skin"), UploadKind::Skin),
     };
 
     rect()
@@ -697,14 +698,14 @@ fn page_header(
                 .spacing(6.)
                 .child(
                     label()
-                        .text("Skins & Capes")
+                        .text(t("oneclient.wardrobe.title"))
                         .font_size(text_size(32.))
                         .font_weight(FontWeight::SEMI_BOLD)
                         .color(colors::fg_strong()),
                 )
                 .child(
                     label()
-                        .text("Manage your Mojang profile skins, HD custom skins, and free client-side capes.")
+                        .text(t("oneclient.skins.subtitle"))
                         .font_size(text_size(13.))
                         .color(colors::fg_secondary()),
                 ),
@@ -719,7 +720,7 @@ fn page_header(
                         .disabled(is_busy)
                         .on_press(move |_| show_upload.set(Some(UploadKind::Cape)))
                         .child(Icon::new(IconType::Plus).size(15.))
-                        .text("Upload Cape")
+                        .text(t("oneclient.skins.action.upload_cape"))
                         .into_element()
                 }))
                 .child(
@@ -791,7 +792,7 @@ fn search_input(query: State<String>, width: Size) -> Element {
         .clearable()
         .width(width)
         .height(Size::px(34.))
-        .placeholder("Search skins & capes...")
+        .placeholder(t("oneclient.skins.search.placeholder"))
         .leading(
             Icon::new(IconType::SearchMd)
                 .size(14.)
@@ -920,23 +921,28 @@ fn preview_sidebar(
     let skin_label = if let Some(cs) = &local.client_skin {
         format!("{} ({})", cs.name, variant_label(&cs.variant))
     } else if let Some(p) = profile {
-        format!("Mojang ({})", if p.is_slim { "Slim" } else { "Classic" })
+        let model = if p.is_slim {
+            t("oneclient.skins.model.slim")
+        } else {
+            t("oneclient.skins.model.classic")
+        };
+        tf("oneclient.skins.sidebar.skin_mojang", &[&model])
     } else {
-        "Default Steve/Alex".to_string()
+        t("oneclient.skins.sidebar.default_skin").to_string()
     };
 
     let cape_label = if let Some(cc) = &local.client_cape {
-        format!("{} (Client)", cc.name)
+        tf("oneclient.skins.sidebar.cape_client", &[&cc.name])
     } else if let Some(active) = profile.and_then(|p| p.capes.iter().find(|c| c.state == "ACTIVE")) {
-        format!("{} (Mojang)", active.alias)
+        tf("oneclient.skins.sidebar.cape_mojang", &[&active.alias])
     } else {
-        "None".to_string()
+        t("oneclient.skins.sidebar.none").to_string()
     };
 
     let mode_label = match account.kind {
-        AccountKind::Microsoft if !account.needs_sign_in() => "Mojang + CustomSkinLoader",
-        AccountKind::Microsoft => "Re-auth needed · Client-Side",
-        AccountKind::Offline => "Offline · CustomSkinLoader",
+        AccountKind::Microsoft if !account.needs_sign_in() => t("oneclient.skins.sidebar.mode.microsoft"),
+        AccountKind::Microsoft => t("oneclient.skins.sidebar.mode.reauth"),
+        AccountKind::Offline => t("oneclient.skins.sidebar.mode.offline"),
     };
 
     let has_client_skin = local.client_skin.is_some();
@@ -960,7 +966,7 @@ fn preview_sidebar(
             .spacing(6.)
             .child(
                 label()
-                    .text("Active Account")
+                    .text(t("oneclient.skins.sidebar.active_account"))
                     .font_size(text_size(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .color(colors::fg_secondary()),
@@ -987,9 +993,9 @@ fn preview_sidebar(
         .map(|d| d.join("skins_capes"));
 
     let meta = [
-        ("Active Skin", skin_label),
-        ("Active Cape", cape_label),
-        ("Sync Mode", mode_label.to_string()),
+        (t("oneclient.skins.sidebar.active_skin"), skin_label),
+        (t("oneclient.skins.sidebar.active_cape"), cape_label),
+        (t("oneclient.skins.sidebar.sync_mode"), mode_label.to_string()),
     ];
 
     let uuid_clear_skin = uuid.clone();
@@ -1067,13 +1073,13 @@ fn preview_sidebar(
                                         .small()
                                         .width(Size::flex(1.0))
                                         .disabled(busy_val)
-                                        .text("Reset Skin")
+                                        .text(t("oneclient.skins.action.reset_skin"))
                                         .on_press(move |_| {
                                             let u = u.clone();
                                             run_cosmetic_task(
                                                 busy,
                                                 status,
-                                                "Reverted to account default skin.",
+                                                t("oneclient.skins.status.reverted_skin"),
                                                 async move {
                                                     set_account_client_skin(&u, None).await?;
                                                     Ok(())
@@ -1091,9 +1097,9 @@ fn preview_sidebar(
                                         .width(Size::flex(1.0))
                                         .disabled(busy_val)
                                         .text(if clears_client {
-                                            "Remove Cape"
+                                            t("oneclient.skins.action.remove_cape")
                                         } else {
-                                            "Hide Cape"
+                                            t("oneclient.skins.action.hide_cape")
                                         })
                                         .on_press(move |_| {
                                             let acc = acc.clone();
@@ -1101,7 +1107,7 @@ fn preview_sidebar(
                                             run_cosmetic_task(
                                                 busy,
                                                 status,
-                                                "Cape removed.",
+                                                t("oneclient.skins.status.removed_cape"),
                                                 async move {
                                                     if clears_client {
                                                         clear_account_client_cape(&uid).await?;
@@ -1136,7 +1142,11 @@ fn preview_sidebar(
                                         .width(Size::flex(1.0))
                                         .disabled(busy_val)
                                         .child(Icon::new(IconType::Plus).size(15.))
-                                        .text(if is_back { "Upload Cape" } else { "Upload Skin" })
+                                        .text(if is_back {
+                                            t("oneclient.skins.action.upload_cape")
+                                        } else {
+                                            t("oneclient.skins.action.upload_skin")
+                                        })
                                         .on_press(move |_| {
                                             show_upload.set(Some(if is_back {
                                                 UploadKind::Cape
@@ -1161,9 +1171,9 @@ fn preview_stage(
     height: f32,
 ) -> Element {
     let badge_text = match account.kind {
-        AccountKind::Microsoft if !account.needs_sign_in() => "Mojang + Client",
-        AccountKind::Microsoft => "Re-auth Needed",
-        AccountKind::Offline => "Offline",
+        AccountKind::Microsoft if !account.needs_sign_in() => t("oneclient.skins.sidebar.badge.microsoft"),
+        AccountKind::Microsoft => t("oneclient.skins.sidebar.badge.reauth"),
+        AccountKind::Offline => t("oneclient.skins.sidebar.badge.offline"),
     };
 
     rect()
@@ -1221,10 +1231,10 @@ fn preview_stage(
                 .padding(Gaps::new_all(3.))
                 .corner_radius(rounded(8.))
                 .background(Color::from_af32rgb(0.66, 11, 16, 19))
-                .child(camera_chip("Front", !is_back, move |_| {
+                .child(camera_chip(t("oneclient.skins.sidebar.camera.front"), !is_back, move |_| {
                     yaw_state.set(PREVIEW_YAW_FRONT);
                 }))
-                .child(camera_chip("Back", is_back, move |_| {
+                .child(camera_chip(t("oneclient.skins.sidebar.camera.back"), is_back, move |_| {
                     yaw_state.set(PREVIEW_YAW_BACK);
                 })),
         )
@@ -1324,14 +1334,14 @@ impl Component for UploadCosmeticModal {
 
         let (title, hint, btn_text) = match kind {
             UploadKind::Skin => (
-                "Upload Custom Skin",
-                "Supports 64x64, 64x32, and HD skins up to 2048px (PNG, WebP, JPEG). Equipped immediately client-side via CustomSkinLoader.",
-                "Choose Skin Image...",
+                t("oneclient.skins.modal.skin.title"),
+                t("oneclient.skins.modal.skin.hint"),
+                t("oneclient.skins.modal.skin.choose"),
             ),
             UploadKind::Cape => (
-                "Upload Custom Cape",
-                "Supports custom cape PNG, WebP, or JPEG textures. Equipped immediately client-side via CustomSkinLoader.",
-                "Choose Cape Image...",
+                t("oneclient.skins.modal.cape.title"),
+                t("oneclient.skins.modal.cape.hint"),
+                t("oneclient.skins.modal.cape.choose"),
             ),
         };
 
@@ -1381,7 +1391,7 @@ impl Component for UploadCosmeticModal {
                                     .spacing(6.)
                                     .child(
                                         label()
-                                            .text("Name (optional)")
+                                            .text(t("oneclient.skins.modal.name_label"))
                                             .font_size(text_size(12.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .color(colors::fg_secondary()),
@@ -1390,7 +1400,7 @@ impl Component for UploadCosmeticModal {
                                         TextInput::new(self.upload_name)
                                             .width(Size::fill())
                                             .height(Size::px(36.))
-                                            .placeholder("Uses filename if left blank..."),
+                                            .placeholder(t("oneclient.skins.modal.name_placeholder")),
                                     ),
                             )
                             .maybe_child((kind == UploadKind::Skin).then(|| {
@@ -1400,7 +1410,7 @@ impl Component for UploadCosmeticModal {
                                     .spacing(6.)
                                     .child(
                                         label()
-                                            .text("Arm Model")
+                                            .text(t("oneclient.skins.modal.arm_model"))
                                             .font_size(text_size(12.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .color(colors::fg_secondary()),
@@ -1408,8 +1418,14 @@ impl Component for UploadCosmeticModal {
                                     .child(
                                         SegmentedControl::new(arm_state)
                                             .height(34.)
-                                            .segment(Segment::new(ArmStyle::Classic).label("Classic (Steve)"))
-                                            .segment(Segment::new(ArmStyle::Slim).label("Slim (Alex)")),
+                                            .segment(
+                                                Segment::new(ArmStyle::Classic)
+                                                    .label(t("oneclient.skins.model.classic_full")),
+                                            )
+                                            .segment(
+                                                Segment::new(ArmStyle::Slim)
+                                                    .label(t("oneclient.skins.model.slim_full")),
+                                            ),
                                     )
                                     .into_element()
                             }))
@@ -1429,7 +1445,7 @@ impl Component for UploadCosmeticModal {
                                     .child(
                                         Button::new()
                                             .secondary()
-                                            .text("Cancel")
+                                            .text(t("oneclient.common.cancel"))
                                             .on_press(move |_| show_upload.set(None)),
                                     )
                                     .child(
@@ -1708,13 +1724,17 @@ impl Component for MojangSkinItem {
             .small()
             .maybe(self.grid, |b| b.width(Size::fill()))
             .disabled(self.is_busy || active)
-            .text(if active { "Active" } else { "Equip on Mojang" })
+            .text(if active {
+                t("oneclient.skins.card.active")
+            } else {
+                t("oneclient.skins.card.equip_mojang")
+            })
             .on_press(move |_| {
                 let acc = account.clone();
                 let skin_url = skin.url.clone();
                 let skin_var = skin.variant.clone();
                 let uid = uid.clone();
-                run_cosmetic_task(busy, status, "Applied skin to Mojang account.", async move {
+                run_cosmetic_task(busy, status, t("oneclient.skins.status.mojang_skin_applied"), async move {
                     let state = crate::launcher::state()?;
                     let authed = state.auth.account_for_launch(acc.id).await?;
                     let updated = set_skin_from_url(
@@ -1733,13 +1753,16 @@ impl Component for MojangSkinItem {
 
         cosmetic_item_shell(
             self.grid,
-            format!("Mojang ({})", variant_label(&self.skin.variant)),
+            tf(
+                "oneclient.skins.sidebar.skin_mojang",
+                &[&variant_label(&self.skin.variant)],
+            ),
             if active {
-                "Active on Profile".to_string()
+                t("oneclient.skins.card.active_on_profile").to_string()
             } else {
-                "Mojang Profile Skin".to_string()
+                t("oneclient.skins.card.mojang_profile_skin").to_string()
             },
-            "Mojang",
+            t("oneclient.skins.card.badge.mojang"),
             active,
             img_bytes,
             [8, 8, 8, 8],
@@ -1784,11 +1807,11 @@ impl Component for SavedSkinItem {
             .icon()
             .small()
             .disabled(self.is_busy)
-            .tooltip("Delete skin")
+            .tooltip(t("oneclient.skins.card.delete_skin"))
             .child(Icon::new(IconType::Trash01).size(14.).color(colors::fg_muted()))
             .on_press(move |_| {
                 let del_id = del_id.clone();
-                run_cosmetic_task(busy, status, "Deleted saved skin.", async move {
+                run_cosmetic_task(busy, status, t("oneclient.skins.status.skin_deleted"), async move {
                     delete_saved_skin(&del_id).await
                 });
             })
@@ -1806,7 +1829,7 @@ impl Component for SavedSkinItem {
                     .small()
                     .maybe(self.grid, |b| b.width(Size::flex(1.0)))
                     .disabled(self.is_busy)
-                    .text("Apply Mojang")
+                    .text(t("oneclient.skins.card.apply_mojang"))
                     .on_press(move |_| {
                         let acc = acc.clone();
                         let file_name = file_name.clone();
@@ -1815,11 +1838,11 @@ impl Component for SavedSkinItem {
                         run_cosmetic_task(
                             busy,
                             status,
-                            "Uploaded skin to Mojang account!",
+                            t("oneclient.skins.status.skin_uploaded_mojang"),
                             async move {
                                 let Some(png) = read_saved_skin_bytes(&file_name).await else {
                                     return Err(oneclient_core::LauncherError::SkinConfig(
-                                        "Saved skin file missing".to_string(),
+                                        t("oneclient.skins.error.saved_skin_missing").to_string(),
                                     ));
                                 };
                                 let dims = image::load_from_memory(&png)
@@ -1828,8 +1851,9 @@ impl Component for SavedSkinItem {
                                     && !matches!((w, h), (64, 64) | (64, 32))
                                 {
                                     return Err(oneclient_core::LauncherError::SkinConfig(
-                                        format!(
-                                            "Mojang accounts only accept 64x64 or 64x32 skins (this skin is {w}x{h}). Use Client-Side to equip HD skins in-game!"
+                                        tf(
+                                            "oneclient.skins.error.mojang_dimensions",
+                                            &[&w, &h],
                                         ),
                                     ));
                                 }
@@ -1866,16 +1890,16 @@ impl Component for SavedSkinItem {
                 .maybe(self.grid, |b| b.width(Size::flex(1.0)))
                 .disabled(self.is_busy || active_client)
                 .text(if active_client {
-                    "Equipped (Client)"
+                    t("oneclient.skins.card.equipped_client")
                 } else if self.is_microsoft {
-                    "Client-Side"
+                    t("oneclient.skins.card.client_side")
                 } else {
-                    "Equip Skin"
+                    t("oneclient.skins.card.equip_skin")
                 })
                 .on_press(move |_| {
                     let uid = uid.clone();
                     let choice = choice.clone();
-                    run_cosmetic_task(busy, status, "Equipped client-side skin.", async move {
+                    run_cosmetic_task(busy, status, t("oneclient.skins.status.client_skin_equipped"), async move {
                         set_account_client_skin(&uid, Some(choice)).await
                     });
                 })
@@ -1885,8 +1909,11 @@ impl Component for SavedSkinItem {
         cosmetic_item_shell(
             self.grid,
             entry.name.clone(),
-            format!("{} arms", variant_label(&entry.variant)),
-            "Client",
+            tf(
+                "oneclient.skins.card.arms_caption",
+                &[&variant_label(&entry.variant)],
+            ),
+            t("oneclient.skins.card.badge.client"),
             active_client,
             thumb,
             [8, 8, 8, 8],
@@ -1931,12 +1958,16 @@ impl Component for OwnedMojangCapeItem {
             .small()
             .maybe(self.grid, |b| b.width(Size::fill()))
             .disabled(self.is_busy || active)
-            .text(if active { "Equipped" } else { "Equip on Mojang" })
+            .text(if active {
+                t("oneclient.skins.card.equipped")
+            } else {
+                t("oneclient.skins.card.equip_mojang")
+            })
             .on_press(move |_| {
                 let acc = account.clone();
                 let cape_id = cape_id.clone();
                 let uid = uid.clone();
-                run_cosmetic_task(busy, status, "Equipped Mojang cape.", async move {
+                run_cosmetic_task(busy, status, t("oneclient.skins.status.mojang_cape_equipped"), async move {
                     let state = crate::launcher::state()?;
                     let authed = state.auth.account_for_launch(acc.id).await?;
                     let updated =
@@ -1952,8 +1983,8 @@ impl Component for OwnedMojangCapeItem {
         cosmetic_item_shell(
             self.grid,
             self.cape.alias.clone(),
-            "Mojang Owned Cape".to_string(),
-            "Mojang",
+            t("oneclient.skins.card.mojang_owned_cape").to_string(),
+            t("oneclient.skins.card.badge.mojang"),
             active,
             img_bytes,
             [1, 1, 10, 16],
@@ -1998,13 +2029,17 @@ impl Component for OfficialCapeItem {
             .small()
             .maybe(self.grid, |b| b.width(Size::fill()))
             .disabled(self.is_busy || active)
-            .text(if active { "Equipped Free" } else { "Equip Free" })
+            .text(if active {
+                t("oneclient.skins.card.equipped_free")
+            } else {
+                t("oneclient.skins.card.equip_free")
+            })
             .on_press(move |_| {
                 let uid = uid.clone();
                 run_cosmetic_task(
                     busy,
                     status,
-                    "Equipped official cape (client-side).",
+                    t("oneclient.skins.status.official_cape_equipped"),
                     async move {
                         let state = crate::launcher::state()?;
                         set_account_client_cape_official(
@@ -2022,7 +2057,7 @@ impl Component for OfficialCapeItem {
             self.grid,
             self.preset.name.to_string(),
             self.preset.year_note.to_string(),
-            "Official Free",
+            t("oneclient.skins.filter.source.official"),
             active,
             img_bytes,
             [1, 1, 10, 16],
@@ -2066,11 +2101,11 @@ impl Component for CustomCapeItem {
             .icon()
             .small()
             .disabled(self.is_busy)
-            .tooltip("Delete cape")
+            .tooltip(t("oneclient.skins.card.delete_cape"))
             .child(Icon::new(IconType::Trash01).size(14.).color(colors::fg_muted()))
             .on_press(move |_| {
                 let del_id = del_id.clone();
-                run_cosmetic_task(busy, status, "Deleted custom cape.", async move {
+                run_cosmetic_task(busy, status, t("oneclient.skins.status.custom_cape_deleted"), async move {
                     delete_saved_cape(&del_id).await
                 });
             })
@@ -2081,14 +2116,18 @@ impl Component for CustomCapeItem {
             .small()
             .maybe(self.grid, |b| b.width(Size::fill()))
             .disabled(self.is_busy || active)
-            .text(if active { "Equipped" } else { "Equip Cape" })
+            .text(if active {
+                t("oneclient.skins.card.equipped")
+            } else {
+                t("oneclient.skins.card.equip_cape")
+            })
             .on_press(move |_| {
                 let uid = uid.clone();
                 let cape_id = cape_id.clone();
                 run_cosmetic_task(
                     busy,
                     status,
-                    "Equipped custom cape (client-side).",
+                    t("oneclient.skins.status.custom_cape_equipped"),
                     async move { set_account_client_cape_custom(&uid, &cape_id).await },
                 );
             })
@@ -2097,8 +2136,8 @@ impl Component for CustomCapeItem {
         cosmetic_item_shell(
             self.grid,
             self.entry.name.clone(),
-            "Custom Uploaded Cape".to_string(),
-            "Client",
+            t("oneclient.skins.card.custom_uploaded_cape").to_string(),
+            t("oneclient.skins.card.badge.client"),
             active,
             thumb,
             [1, 1, 10, 16],
@@ -2111,8 +2150,8 @@ impl Component for CustomCapeItem {
 
 fn short_kind_label(account: &MinecraftAccount) -> &'static str {
     match account.kind {
-        AccountKind::Microsoft => "Microsoft",
-        AccountKind::Offline => "Offline",
+        AccountKind::Microsoft => t("oneclient.skins.sidebar.account_microsoft"),
+        AccountKind::Offline => t("oneclient.skins.sidebar.account_offline"),
     }
 }
 
@@ -2122,8 +2161,8 @@ fn matches_needle(haystack: &str, needle: &str) -> bool {
 
 fn variant_label(v: &SkinVariant) -> &'static str {
     match v {
-        SkinVariant::Classic => "Classic",
-        SkinVariant::Slim => "Slim",
+        SkinVariant::Classic => t("oneclient.skins.model.classic"),
+        SkinVariant::Slim => t("oneclient.skins.model.slim"),
     }
 }
 
@@ -2272,8 +2311,11 @@ fn pick_cosmetic_and_apply<F, Fut>(
         let still_alive = || alive.as_ref().is_none_or(AliveGuard::is_alive);
         let picked = rfd::AsyncFileDialog::new()
             .set_title(dialog_title)
-            .add_filter("Image files", &["png", "webp", "jpg", "jpeg"])
-            .add_filter("All files", &["*"])
+            .add_filter(
+                t("oneclient.skins.dialog.filter_images"),
+                &["png", "webp", "jpg", "jpeg"],
+            )
+            .add_filter(t("oneclient.skins.dialog.filter_all"), &["*"])
             .pick_file()
             .await;
 
@@ -2296,9 +2338,10 @@ fn pick_cosmetic_and_apply<F, Fut>(
             let bytes = match fallback_bytes {
                 Some(bytes) => bytes,
                 None => tokio::fs::read(&path).await.map_err(|err| {
-                    oneclient_core::LauncherError::SkinConfig(format!(
-                        "Failed to read selected file {}: {err}",
-                        path.display()
+                    let path_disp = path.display().to_string();
+                    oneclient_core::LauncherError::SkinConfig(tf(
+                        "oneclient.skins.error.read_file",
+                        &[&path_disp, &err],
                     ))
                 })?,
             };
@@ -2332,9 +2375,9 @@ fn pick_and_save_skin(
     alive: Option<AliveGuard>,
 ) {
     pick_cosmetic_and_apply(
-        "Choose Minecraft Skin (PNG, WebP, or JPEG)",
+        t("oneclient.skins.dialog.choose_skin"),
         name_draft,
-        "Uploaded and equipped custom skin (client-side).",
+        t("oneclient.skins.status.skin_saved_equipped"),
         busy,
         status,
         name_input,
@@ -2365,9 +2408,9 @@ fn pick_and_save_cape(
     alive: Option<AliveGuard>,
 ) {
     pick_cosmetic_and_apply(
-        "Choose Minecraft Cape (PNG, WebP, or JPEG)",
+        t("oneclient.skins.dialog.choose_cape"),
         name_draft,
-        "Uploaded and equipped custom cape (client-side).",
+        t("oneclient.skins.status.cape_saved_equipped"),
         busy,
         status,
         name_input,
@@ -2389,7 +2432,7 @@ fn fallback_file_stem(draft: &str, path: &std::path::Path) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Custom".to_string())
+        .unwrap_or_else(|| t("oneclient.skins.fallback_custom_name").to_string())
 }
 
 inventory::submit! {

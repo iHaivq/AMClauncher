@@ -177,7 +177,62 @@ impl App for AmcLauncherApp {
     }
 }
 
+#[cfg(windows)]
+fn install_windows_crash_hook() {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::Once;
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::PCWSTR;
+
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown location".to_string());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic".to_string()
+            };
+            let message = format!(
+                "AMC Launcher encountered an unexpected error.\n\nLocation: {location}\nDetails: {payload}"
+            );
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                let log_dir = std::path::PathBuf::from(local_app_data).join("AMC Launcher");
+                let _ = std::fs::create_dir_all(&log_dir);
+                let _ = std::fs::write(log_dir.join("crash.log"), &message);
+            }
+            let title_w: Vec<u16> = OsStr::new("AMC Launcher - Startup Error")
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let body_w: Vec<u16> = OsStr::new(&message)
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(body_w.as_ptr()),
+                    PCWSTR(title_w.as_ptr()),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+            prev(info);
+        }));
+    });
+}
+
 fn main() {
+    #[cfg(windows)]
+    install_windows_crash_hook();
+
     oneclient_app::updater::cleanup_old_executable();
     let cli = cli::parse();
 
@@ -265,6 +320,14 @@ fn main() {
 
     let _sentry_guard = oneclient_core::reporting::init(settings.crash_reporting);
 
+    tracing::info!(
+        arch = std::env::consts::ARCH,
+        os = std::env::consts::OS,
+        renderer = ?platform::renderer(),
+        version = oneclient_common::constants::RELEASE_VERSION,
+        "starting AMC Launcher"
+    );
+
     #[cfg(target_os = "macos")]
     oneclient_app::platform::macos::loop_memory_collector();
 
@@ -308,7 +371,10 @@ fn main() {
         )
         .with_plugin(freya::borderless::BorderlessPlugin::new())
         .with_plugin(freya::metrics::MetricsPlugin::default())
-        .with_default_font(theme::DEFAULT_FONT);
+        .with_default_font(theme::ARABIC_FONT)
+        .with_default_font(theme::DEFAULT_FONT)
+        .with_fallback_font("Segoe UI")
+        .with_fallback_font("Tahoma");
 
     #[cfg(target_os = "windows")]
     {

@@ -16,6 +16,7 @@ pub mod colors;
 pub const NAVBAR_HEIGHT_PX: f32 = 80.;
 pub const HOME_PADDING_PX: f32 = 48.;
 pub const DEFAULT_FONT: &str = "Poppins";
+pub const ARABIC_FONT: &str = "Noto Sans Arabic";
 pub const MONO_FONT: &str = "JetBrains Mono";
 pub const MINECRAFT_FONT: &str = "Minecraft";
 const PIXEL_BOOST_MAX: f32 = 2.5;
@@ -326,7 +327,7 @@ pub fn pixel_font_size_of(family: &str) -> Option<f32> {
 }
 
 pub fn font_families() -> Vec<String> {
-    let mut families: Vec<String> = [DEFAULT_FONT, MONO_FONT, MINECRAFT_FONT]
+    let mut families: Vec<String> = [DEFAULT_FONT, ARABIC_FONT, MONO_FONT, MINECRAFT_FONT]
         .into_iter()
         .map(str::to_string)
         .chain(
@@ -526,7 +527,7 @@ pub fn rounded(radius: f32) -> CornerRadius {
 }
 
 pub fn load_fonts() -> Vec<(Cow<'static, str>, Bytes)> {
-    const FONTS: [(&str, &str); 13] = [
+    const FONTS: [(&str, &str); 17] = [
         (DEFAULT_FONT, "fonts/Poppins/Poppins-Bold.ttf"),
         (DEFAULT_FONT, "fonts/Poppins/Poppins-BoldItalic.ttf"),
         (DEFAULT_FONT, "fonts/Poppins/Poppins-SemiBold.ttf"),
@@ -537,6 +538,10 @@ pub fn load_fonts() -> Vec<(Cow<'static, str>, Bytes)> {
         (DEFAULT_FONT, "fonts/Poppins/Poppins-Italic.ttf"),
         (DEFAULT_FONT, "fonts/Poppins/Poppins-Light.ttf"),
         (DEFAULT_FONT, "fonts/Poppins/Poppins-LightItalic.ttf"),
+        (ARABIC_FONT, "fonts/NotoSansArabic/NotoSansArabic-Bold.ttf"),
+        (ARABIC_FONT, "fonts/NotoSansArabic/NotoSansArabic-SemiBold.ttf"),
+        (ARABIC_FONT, "fonts/NotoSansArabic/NotoSansArabic-Medium.ttf"),
+        (ARABIC_FONT, "fonts/NotoSansArabic/NotoSansArabic-Regular.ttf"),
         (MONO_FONT, "fonts/JetBrainsMono/JetBrainsMonoVariable.ttf"),
         (MINECRAFT_FONT, "fonts/Minecraft/Minecraft-Regular.otf"),
         (MINECRAFT_FONT, "fonts/Minecraft/Minecraft-Bold.otf"),
@@ -677,5 +682,64 @@ mod tests {
         assert!(parse_theme_file(b"{\"name\": \"Broken\"}").is_err());
         assert!(parse_theme_file(b"[]").is_err());
         assert!(parse_theme_file(&file(serde_json::json!([dark, dark]))).is_err());
+    }
+
+    #[test]
+    fn arabic_font_shapes_and_renders_glyphs() {
+        use freya::engine::prelude::{
+            Color4f, FontCollection, FontMgr, ParagraphBuilder, ParagraphStyle, SkData,
+            TextStyle, TypefaceFontProvider, raster_n32_premul,
+        };
+
+        let fonts = load_fonts();
+        let arabic_entries = fonts
+            .iter()
+            .filter(|(family, _)| family == ARABIC_FONT)
+            .count();
+        assert_eq!(arabic_entries, 4, "all Noto Sans Arabic weights must embed");
+
+        let font_mgr = FontMgr::custom_empty().unwrap_or_default();
+        let mut provider = TypefaceFontProvider::new();
+        for (family, bytes) in &fonts {
+            let typeface = font_mgr
+                .new_from_data(SkData::new_copy(bytes), None)
+                .expect("embedded font must decode");
+            provider.register_typeface(typeface, Some(family.as_ref()));
+        }
+
+        let dynamic_mgr: FontMgr = provider.into();
+        let mut collection = FontCollection::new();
+        collection.set_dynamic_font_manager(dynamic_mgr);
+
+        let mut text_style = TextStyle::new();
+        text_style.set_font_families(&[DEFAULT_FONT, ARABIC_FONT]);
+        text_style.set_font_size(24.0);
+        text_style.set_color(Color4f::new(1.0, 1.0, 1.0, 1.0).to_color());
+
+        let paragraph_style = ParagraphStyle::new();
+        let mut builder = ParagraphBuilder::new(&paragraph_style, &collection);
+        builder.push_style(&text_style);
+        builder.add_text("العربية — AMC Launcher الإعدادات");
+        let mut paragraph = builder.build();
+        paragraph.layout(500.0);
+
+        assert!(paragraph.max_intrinsic_width() > 40.0);
+        assert!(paragraph.height() > 16.0);
+
+        let mut surface = raster_n32_premul((520, 80)).expect("raster surface");
+        surface.canvas().clear(0xFF000000);
+        paragraph.paint(surface.canvas(), (10.0, 10.0));
+        let image = surface.image_snapshot();
+        let pixmap = image.peek_pixels().expect("pixels");
+        let non_black = pixmap
+            .bytes()
+            .unwrap()
+            .chunks_exact(4)
+            .filter(|px| px[0] > 0 || px[1] > 0 || px[2] > 0)
+            .count();
+        assert!(
+            non_black > 50,
+            "Arabic text must render visible glyphs (got {non_black} lit pixels)"
+        );
     }
 }

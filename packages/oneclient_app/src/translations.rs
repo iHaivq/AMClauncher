@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
@@ -76,8 +76,23 @@ pub fn subscribe() -> watch::Receiver<u64> {
     CHANGED.subscribe()
 }
 
+fn merged_available(remote: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut codes: BTreeSet<String> = i18n::bundled_codes()
+        .iter()
+        .map(|code| (*code).to_string())
+        .collect();
+    codes.extend(remote);
+    codes.into_iter().collect()
+}
+
 pub fn available() -> Vec<String> {
-    AVAILABLE.read().unwrap_or_else(|e| e.into_inner()).clone()
+    merged_available(
+        AVAILABLE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned(),
+    )
 }
 
 pub fn names(code: Option<&str>) -> (String, String) {
@@ -102,17 +117,17 @@ pub fn coverage(code: Option<&str>) -> Option<u32> {
     match code {
         None => Some(100),
         Some(code) if WANTED.read().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(code) => {
-            i18n::coverage()
+            i18n::coverage().or_else(|| i18n::bundled_coverage(code))
         }
-        Some(_) => None,
+        Some(code) => i18n::bundled_coverage(code),
     }
 }
 
 pub fn init(language: Option<String>) {
-    if let Some(manifest) = cached_manifest() {
-        *AVAILABLE.write().unwrap_or_else(|e| e.into_inner()) =
-            manifest.0.files.into_keys().collect();
-    }
+    let initial = cached_manifest()
+        .map(|manifest| merged_available(manifest.0.files.into_keys()))
+        .unwrap_or_else(|| merged_available(std::iter::empty()));
+    *AVAILABLE.write().unwrap_or_else(|e| e.into_inner()) = initial;
     select(language);
 }
 
@@ -168,7 +183,7 @@ async fn refresh(client: &RequestClient) -> anyhow::Result<()> {
         }
     };
 
-    let languages: Vec<String> = manifest.files.keys().cloned().collect();
+    let languages = merged_available(manifest.files.keys().cloned());
     let listed_changed = {
         let mut available = AVAILABLE.write().unwrap_or_else(|e| e.into_inner());
         let differs = *available != languages;
@@ -182,6 +197,9 @@ async fn refresh(client: &RequestClient) -> anyhow::Result<()> {
     let Some(code) = WANTED.read().unwrap_or_else(|e| e.into_inner()).clone() else {
         return Ok(());
     };
+    if i18n::bundled(&code).is_some() {
+        return Ok(());
+    }
     let Some(path) = manifest.files.get(&code) else {
         return Ok(());
     };
@@ -223,11 +241,15 @@ fn notify_changed() {
 }
 
 fn install_cached(code: Option<&str>) {
-    let table = code
-        .and_then(newest_cached)
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| parse_translations(&bytes));
-    i18n::install(table);
+    if let Some(bundled) = code.and_then(i18n::bundled) {
+        i18n::install_static(Some(bundled));
+    } else {
+        let table = code
+            .and_then(newest_cached)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| parse_translations(&bytes));
+        i18n::install(table);
+    }
     notify_changed();
     sync_discord_strings();
 }
@@ -382,5 +404,13 @@ mod tests {
         );
         assert!(!table.contains_key("oneclient.components.package_row.copies"));
         assert!(!table.contains_key("oneclient.not.a.key"));
+    }
+
+    #[test]
+    fn bundled_arabic_is_always_available_with_full_coverage() {
+        assert!(available().iter().any(|code| code == "ar_SA"));
+        assert!(choices().contains(&Some("ar_SA".to_string())));
+        assert_eq!(names(Some("ar_SA")), ("العربية".to_string(), "Arabic".to_string()));
+        assert_eq!(coverage(Some("ar_SA")), Some(100));
     }
 }

@@ -55,8 +55,9 @@ fn update_prompt(version: &str, self_install: bool) -> Prompt<UpdateAnswer> {
     let body = if self_install {
         tf("oneclient.updater.prompt.body", &[&version])
     } else {
-        format!(
-            "AMC Launcher {version} is available (you are currently on {RELEASE_VERSION}). Open the GitHub release page to download it now?"
+        tf(
+            "oneclient.updater.github_prompt.body",
+            &[&version, &RELEASE_VERSION],
         )
     };
     let install_label = if self_install {
@@ -499,6 +500,21 @@ fn split_stage_prefix(raw: &str) -> Option<(PreStage, &str)> {
     None
 }
 
+fn parse_patch_suffix(raw: &str) -> Option<(u32, Option<(PreStage, u32)>)> {
+    let cleaned = raw.trim();
+    let rest = cleaned.strip_prefix("patch")?.trim_start_matches([' ', '-', '.']);
+    if rest.is_empty() {
+        return None;
+    }
+    let (digits, trailing) = match rest.find(|c: char| !c.is_ascii_digit()) {
+        Some(idx) => (&rest[..idx], Some(rest[idx..].trim_start_matches([' ', '-']))),
+        None => (rest, None),
+    };
+    let patch_num = digits.parse::<u32>().ok()?;
+    let pre = trailing.filter(|s| !s.is_empty()).and_then(parse_stage_suffix);
+    Some((patch_num, pre))
+}
+
 fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
     let s = strip_known_prefixes(raw);
 
@@ -518,12 +534,21 @@ fn parse_release_version(raw: &str) -> Option<ReleaseVersion> {
         });
     }
 
-    let (num_part, pre) = if let Some((left, right)) = s.split_once(['-', ' ']) {
-        (left.trim(), parse_stage_suffix(right))
+    let (num_part, suffix_part) = if let Some((left, right)) = s.split_once(['-', ' ']) {
+        (left.trim(), Some(right.trim()))
     } else {
         (s.as_str(), None)
     };
-    let (major, minor, patch) = parse_numeric_triplet(num_part)?;
+    let (major, minor, mut patch) = parse_numeric_triplet(num_part)?;
+    let mut pre = None;
+    if let Some(right) = suffix_part {
+        if let Some((patch_num, patch_pre)) = parse_patch_suffix(right) {
+            patch = patch.max(patch_num);
+            pre = patch_pre;
+        } else {
+            pre = parse_stage_suffix(right);
+        }
+    }
     Some(ReleaseVersion {
         major,
         minor,
@@ -1242,6 +1267,10 @@ mod tests {
         let stable08 = parse_release_version("0.8.0").unwrap();
         let rel10 = parse_release_version("1.0").unwrap();
         let rel10_bracket = parse_release_version("AMC Launcher 1.0 [release]").unwrap();
+        let patch1_spaced = parse_release_version("1.0 patch 1").unwrap();
+        let patch1_titled = parse_release_version("AMC Launcher 1.0 patch 1").unwrap();
+        let patch1_dashed = parse_release_version("1.0-patch-1").unwrap();
+        let semver101 = parse_release_version("1.0.1").unwrap();
 
         assert_eq!(beta07, pkg07);
         assert_eq!(beta08, beta08_compact);
@@ -1249,12 +1278,17 @@ mod tests {
         assert_eq!(beta08_spaced, beta08_titled);
         assert_eq!(beta08_titled, pkg08);
         assert_eq!(rel10, rel10_bracket);
+        assert_eq!(patch1_spaced, semver101);
+        assert_eq!(patch1_titled, semver101);
+        assert_eq!(patch1_dashed, semver101);
         assert!(beta06 < beta07);
         assert!(beta071 > beta07);
         assert!(beta08 > beta071);
         assert!(beta08_compact > beta07);
         assert!(rel10 > beta08);
         assert!(rel10 > stable08);
+        assert!(patch1_spaced > rel10);
+        assert!(semver101 > rel10);
         assert!(stable07 > beta07);
         assert!(stable08 > stable07);
         assert!(parse_release_version("not-a-version").is_none());
