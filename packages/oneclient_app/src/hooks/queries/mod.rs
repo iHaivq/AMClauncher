@@ -36,6 +36,7 @@ mod state;
 mod storage;
 mod version_metadata;
 mod versions;
+pub mod wardrobe;
 mod worlds;
 
 pub use analytics::{
@@ -105,10 +106,7 @@ pub use packages::{
     use_package_categories, use_package_meta_batch, use_package_project, use_package_search,
     use_package_versions_when, use_project_web_urls, version_list, versions_total,
 };
-pub use player_profile::{
-    invalidate_player_cosmetics_queries, use_account_full_profile, use_local_account_cosmetics,
-    use_player_profile, use_skins_library,
-};
+pub use player_profile::use_player_profile;
 pub use schematics::{
     ClusterSchematicsQuery, try_cluster_schematics, use_cluster_schematics,
     use_schematic_folder_watch,
@@ -121,7 +119,7 @@ pub use settings_profiles::{
     try_game_profile, use_cluster_profile, use_cluster_settings, use_game_profile,
     use_named_profiles,
 };
-pub use skin::{use_player_cosmetics, use_player_skin};
+pub use skin::use_player_skin;
 pub use state::{query_error, query_is_busy, query_is_loading, settled_or_loading};
 pub use storage::{
     DiscardLeftoversKeys, DiscardLeftoversMutation, LeftoversQuery, StorageAction,

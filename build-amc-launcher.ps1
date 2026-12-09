@@ -32,11 +32,11 @@ $env:RUSTFLAGS = "-C link-arg=/STACK:8388608 -C target-feature=+crt-static -C ta
 Set-Location $PSScriptRoot
 
 if ($Test) {
-    cargo test --workspace --lib -j 1
+    cargo test --workspace --lib -j 4
     exit $LASTEXITCODE
 }
 
-$args = @('build', '-p', 'oneclient_app', '-j', '1')
+$args = @('build', '-p', 'oneclient_app', '-j', '4')
 if ($Release) {
     $args += '--release'
 }

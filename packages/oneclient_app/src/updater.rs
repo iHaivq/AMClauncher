@@ -1271,6 +1271,9 @@ mod tests {
         let patch1_titled = parse_release_version("AMC Launcher 1.0 patch 1").unwrap();
         let patch1_dashed = parse_release_version("1.0-patch-1").unwrap();
         let semver101 = parse_release_version("1.0.1").unwrap();
+        let patch2_spaced = parse_release_version("1.0 patch 2").unwrap();
+        let patch2_titled = parse_release_version("AMC Launcher 1.0 patch 2").unwrap();
+        let semver102 = parse_release_version("1.0.2").unwrap();
 
         assert_eq!(beta07, pkg07);
         assert_eq!(beta08, beta08_compact);
@@ -1281,6 +1284,8 @@ mod tests {
         assert_eq!(patch1_spaced, semver101);
         assert_eq!(patch1_titled, semver101);
         assert_eq!(patch1_dashed, semver101);
+        assert_eq!(patch2_spaced, semver102);
+        assert_eq!(patch2_titled, semver102);
         assert!(beta06 < beta07);
         assert!(beta071 > beta07);
         assert!(beta08 > beta071);
@@ -1288,6 +1293,7 @@ mod tests {
         assert!(rel10 > beta08);
         assert!(rel10 > stable08);
         assert!(patch1_spaced > rel10);
+        assert!(patch2_spaced > patch1_spaced);
         assert!(semver101 > rel10);
         assert!(stable07 > beta07);
         assert!(stable08 > stable07);

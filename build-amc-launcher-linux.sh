@@ -21,7 +21,7 @@ Usage: ./build-amc-launcher-linux.sh [--test] [--release] [--package] [--package
 
   --test      Run workspace library tests (cargo test --workspace --lib)
   --release   Build optimized Linux release binary (target/release/oneclient_app)
-  --package   Create portable dist/AMC-Launcher-1.0.1-linux-x86_64.tar.gz
+  --package   Create portable dist/AMC-Launcher-1.0.2-linux-x86_64.tar.gz
   --packager  Build .deb and .AppImage packages using cargo-packager
 EOF
       exit 0
@@ -79,7 +79,7 @@ fi
 
 if $RUN_PACKAGE; then
   ARCH="$(uname -m)"
-  VERSION="1.0.1"
+  VERSION="1.0.2"
   PKG_NAME="AMC-Launcher-${VERSION}-linux-${ARCH}"
   STAGE_DIR="$(mktemp -d)"
   trap 'rm -rf "$STAGE_DIR"' EXIT

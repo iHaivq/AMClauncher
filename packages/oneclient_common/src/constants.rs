@@ -46,6 +46,7 @@ pub const SKYCLIENT_BASE_URL: &str =
 pub const META_URL_BASE: &str = "https://data-v2.polyfrost.org";
 pub const TOS_URL: &str = "https://polyfrost.org/legal/terms";
 pub const PRIVACY_URL: &str = "https://polyfrost.org/legal/privacy";
+pub const PLUS_BACKEND_URL: &str = "https://plus.polyfrost.org";
 pub const CRASH_DATA_URL: &str =
     "https://raw.githubusercontent.com/Polyfrost/CrashData/refs/heads/main/crashes.json";
 
@@ -54,12 +55,12 @@ pub const DISCORD_RPC_ICON_URL: &str =
     "https://raw.githubusercontent.com/iHaivq/AMClauncher/main/packages/oneclient_app/icons/512x512.png";
 pub const DISCORD_URL: &str = "https://discord.gg/xBegeUGEx2";
 
-pub const RELEASE_VERSION: &str = "1.0 patch 1";
+pub const RELEASE_VERSION: &str = "1.0 patch 2";
 
 pub const SENTRY_DSN: Option<&str> = option_env!("AMC_SENTRY_DSN");
 
 pub const LAUNCHER_LABEL: &str = concat!(
-    "AMC Launcher 1.0 patch 1",
+    "AMC Launcher 1.0 patch 2",
     cfg_select! {
         debug_assertions => " (debug)",
         _ => " (release)"

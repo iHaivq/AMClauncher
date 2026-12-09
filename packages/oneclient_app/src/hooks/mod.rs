@@ -50,6 +50,7 @@ pub use queries::ALL_VERSIONS;
 pub use queries::PackageUpdatesQuery;
 pub(crate) use queries::{take_bundles, turn_on_bundles};
 pub(crate) use queries::use_folder_watch;
+pub use queries::wardrobe;
 pub use queries::{
     AddOfflineAccountKeys, AddOfflineAccountMutation, AvailableBundlesQuery, BROWSE_PAGE_SIZE,
     BeginMicrosoftLoginMutation,
@@ -66,7 +67,7 @@ pub use queries::{
     cluster_content_items, content_type_for_slug, disable_warnings, game_versions,
     has_migration_data, imported_modpacks_list, invalidate_auth_queries,
     invalidate_cluster_content_queries, invalidate_cluster_queries, invalidate_java_queries,
-    invalidate_leftovers_queries, invalidate_logs_queries, invalidate_player_cosmetics_queries,
+    invalidate_leftovers_queries, invalidate_logs_queries,
     invalidate_profile_queries,
     invalidate_screenshots_queries, invalidate_storage_queries, java_majors, java_runtimes,
     latest_changelog_version, loaded_image, loader_versions, login_code_already_handled,
@@ -91,9 +92,8 @@ pub use queries::{
     use_log_action, use_log_content, use_migratable_routes, use_migration, use_modpack_sources,
     use_mods_folder_sync, use_named_profiles, use_onboarding_bundles, use_package_categories,
     use_package_meta_batch, use_package_project, use_package_search, use_package_updates,
-    use_package_versions_when, use_packs_folder_watch, use_player_cosmetics,
-    use_account_full_profile, use_local_account_cosmetics, use_player_profile, use_player_skin,
-    use_skins_library,
+    use_package_versions_when, use_packs_folder_watch,
+    use_player_profile, use_player_skin,
     use_project_web_urls, use_provider_versions, use_refresh_account, use_refresh_all_accounts,
     use_remove_account, use_screenshot_action, use_screenshot_folder_watch,
     use_set_default_account, use_shadowed_mods, use_shared_groups, use_storage_action,

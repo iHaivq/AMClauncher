@@ -175,8 +175,8 @@ fn navbar_center(is_small: bool) -> impl IntoElement {
             over_art,
         })
         .child(NavLink {
-            active: route == Route::Skins {},
-            target: NavTarget::Route(Route::Skins {}),
+            active: route == Route::Wardrobe {},
+            target: NavTarget::Route(Route::Wardrobe {}),
             nav_label: t("oneclient.components.navbar.wardrobe"),
             over_art,
         })
