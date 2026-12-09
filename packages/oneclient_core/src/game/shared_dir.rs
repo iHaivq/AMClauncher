@@ -346,11 +346,14 @@ pub async fn materialize_content(
             link_desired(&cluster_dir, &mods, copy_mod_files, &mut failed_copies).await;
         mods_copied(&failed_copies)?;
         mod_entries.extend(held_mods);
-        let spared = if isolated {
+        let mut spared = if isolated {
             failed_imports
         } else {
             HashSet::new()
         };
+        if crate::skins::is_managed_csl_mod(game_dir, crate::skins::CSL_JAR_NAME) {
+            spared.insert(crate::skins::CSL_JAR_NAME.to_string());
+        }
         drop_unmaterialized(
             &cluster_dir.join(ContentType::Mod.folder_name()),
             ContentType::Mod,
@@ -1418,6 +1421,7 @@ async fn sync_mods_folder(
     let mut added = Vec::new();
     let mut replaced: Vec<(String, String, String)> = Vec::new();
 
+    let game_dir = cluster.game_dir().ok();
     for (name, hash) in &on_disk {
         let relative = manifest::entry_path(ContentType::Mod.folder_name(), name);
         let materialized = previous
@@ -1426,6 +1430,14 @@ async fn sync_mods_folder(
             .any(|entry| entry.path == relative && entry.hash == *hash);
 
         if materialized {
+            continue;
+        }
+
+        if !linked.iter().any(|link| link.cluster_file_name == *name)
+            && game_dir
+                .as_deref()
+                .is_some_and(|gd| crate::skins::is_managed_csl_mod(gd, name))
+        {
             continue;
         }
 
@@ -2573,6 +2585,7 @@ async fn clear_unlinked_mods_once(services: &LauncherServices, cluster: &Cluster
     };
 
     let ours = names_linked_here(&linked, ContentType::Mod);
+    let game_dir = cluster.game_dir().ok();
     let Ok(mut entries) = polyio::read_dir(mods_dir).await else {
         mark_repair_applied(services, &id).await;
         return;
@@ -2587,6 +2600,9 @@ async fn clear_unlinked_mods_once(services: &LauncherServices, cluster: &Cluster
             || is_note(name)
             || !has_content_extension(ContentType::Mod, name)
             || ours.contains(name)
+            || game_dir
+                .as_deref()
+                .is_some_and(|gd| crate::skins::is_managed_csl_mod(gd, name))
         {
             continue;
         }
@@ -2845,7 +2861,10 @@ async fn import_manual_content_with(
         ),
     };
 
-    let known_mods = names_linked_here(&linked, ContentType::Mod);
+    let mut known_mods = names_linked_here(&linked, ContentType::Mod);
+    if crate::skins::is_managed_csl_mod(game_dir, crate::skins::CSL_JAR_NAME) {
+        known_mods.insert(crate::skins::CSL_JAR_NAME.to_string());
+    }
 
     let failed_mods = import_from_dir(
         services,

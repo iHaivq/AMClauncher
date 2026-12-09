@@ -32,7 +32,6 @@ oneclient_java = {path = "./packages/oneclient_java"}
 oneclient_macro = {path = "./packages/oneclient_macro"}
 oneclient_mc = {path = "./packages/oneclient_mc"}
 oneclient_net = {path = "./packages/oneclient_net"}
-oneclient_polyplus = {path = "./packages/oneclient_polyplus"}
 polyio = {path = "./packages/polyio"}
 
 # core (extra)
@@ -153,7 +152,7 @@ freya-core = "0.5.4"
 freya-testing = "0.5.4"
 freya-winit = "0.5.4"
 freya-skia-safe = "=0.104.0" # draws the plusrenderer player model
-plusrenderer = {git = "https://github.com/Polyfrost/plusrenderer", tag = "v1.3.2"}
+plusrenderer = {git = "https://github.com/Polyfrost/plusrenderer", tag = "v1.3.1"}
 image = {version = "=0.25.10", default-features = false, features = ["png", "jpeg", "ico", "webp"]}
 
 # Proc macros are dylibs rustc loads during the build, and stripping them with

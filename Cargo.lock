@@ -4681,7 +4681,6 @@ dependencies = [
  "oneclient_macro",
  "oneclient_mc",
  "oneclient_net",
- "oneclient_polyplus",
  "open",
  "percent-encoding",
  "plusrenderer",
@@ -4969,34 +4968,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
- "url",
- "uuid 1.26.1",
-]
-
-[[package]]
-name = "oneclient_polyplus"
-version = "1.0.2"
-dependencies = [
- "async-tungstenite 0.35.0",
- "bytes 1.12.1",
- "chrono",
- "futures-util",
- "image",
- "oneclient_auth",
- "oneclient_common",
- "oneclient_events",
- "oneclient_net",
- "polyio",
- "rand 0.10.3",
- "reqwest 0.13.5",
- "reqwest-websocket",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
  "tracing",
  "url",
  "uuid 1.26.1",
@@ -5322,7 +5293,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "plusrenderer"
 version = "0.1.0"
-source = "git+https://github.com/Polyfrost/plusrenderer?tag=v1.3.2#247dc86ee5427e7bad1799c58326b8ce93cf0255"
+source = "git+https://github.com/Polyfrost/plusrenderer?tag=v1.3.1#036a879c098ccca59003f727a150f54e51e2e920"
 dependencies = [
  "crc32fast",
  "libm",

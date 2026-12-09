@@ -15,7 +15,7 @@
 - **Obsidian & Gold UI** with matching Light, Dark, and System presets alongside Minecraft pixel themes.
 - **Optimization Mods & Clean Profiles** built on the OneLauncher / OneClient Rust core (`oneclient_core`).
 - **Microsoft & Offline Accounts**, including standalone offline play with zero forced Microsoft sign-in.
-- **Skins & Capes Studio** supporting Mojang account updates plus free client-side official and custom HD/classic skins & capes via CustomSkinLoader.
+- **Skins, Capes & Outfits Studio** supporting Mojang account updates, saved multi-outfit presets, and free client-side official and custom HD/classic skins & capes via CustomSkinLoader.
 
 ## Support
 

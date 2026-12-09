@@ -157,9 +157,6 @@ impl EventPump {
 
         for event in batch {
             match event {
-                Event::Chat(oneclient_events::ChatEvent::ConnectionChanged { connected: true }) => {
-                    spawn_global(crate::hooks::wardrobe::invalidate_colors());
-                }
                 Event::Chat(_) => {}
                 Event::Signal(Signal::ClustersChanged) => {
                     folded.clusters = true;
@@ -459,10 +456,6 @@ pub async fn start_launcher(
     crate::translations::start(state.services.requester.clone());
     // The language may have been installed before the launcher state existed
     crate::translations::sync_discord_strings();
-    oneclient_polyplus::start(
-        std::sync::Arc::clone(&state.auth),
-        state.services.events.clone(),
-    );
     oneclient_core::run_startup_tasks(&state);
 
     let data_dir = oneclient_common::paths::data_dir()
