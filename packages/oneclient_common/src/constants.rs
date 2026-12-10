@@ -11,7 +11,7 @@ pub const CURSEFORGE_API_KEY: &str = match option_env!("AMC_CURSEFORGE_API_KEY")
 };
 pub const DISCORD_CLIENT_ID: &str = match option_env!("AMC_DISCORD_CLIENT_ID") {
     Some(id) => id,
-    None => "1426999264633946334",
+    None => "1560334756380409987",
 };
 
 #[must_use]
@@ -54,12 +54,12 @@ pub const DISCORD_RPC_ICON_URL: &str =
     "https://raw.githubusercontent.com/iHaivq/AMClauncher/main/packages/oneclient_app/icons/512x512.png";
 pub const DISCORD_URL: &str = "https://discord.gg/xBegeUGEx2";
 
-pub const RELEASE_VERSION: &str = "1.0 patch 2";
+pub const RELEASE_VERSION: &str = "1.0 patch 3";
 
 pub const SENTRY_DSN: Option<&str> = option_env!("AMC_SENTRY_DSN");
 
 pub const LAUNCHER_LABEL: &str = concat!(
-    "AMC Launcher 1.0 patch 2",
+    "AMC Launcher 1.0 patch 3",
     cfg_select! {
         debug_assertions => " (debug)",
         _ => " (release)"
@@ -88,3 +88,14 @@ pub const ARCH_WIDTH: &str = if cfg!(target_pointer_width = "64") {
 
 pub const LINE_ENDING: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 pub const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_amc_branding_constants_match_patch3() {
+        assert_eq!(DISCORD_CLIENT_ID, "1560334756380409987");
+        assert_eq!(RELEASE_VERSION, "1.0 patch 3");
+    }
+}

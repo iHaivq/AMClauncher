@@ -331,12 +331,14 @@ impl Component for Skins {
         let inline_search = main_w >= INLINE_SEARCH_MIN_PX;
 
         let tabs = SkinsTab::ALL.map(|value| {
+            let mut cam_epoch = cam_epoch;
             TabItem::new(value.label(), active_tab == value).on_press(move |_| {
                 tab.set(value);
                 match value {
                     SkinsTab::Outfits | SkinsTab::Skins => yaw.set(PREVIEW_YAW_FRONT),
                     SkinsTab::Capes => yaw.set(PREVIEW_YAW_BACK),
                 }
+                *cam_epoch.write() += 1;
             })
         });
 
@@ -3847,6 +3849,91 @@ mod tests {
         assert!(
             test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "Wearing"))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn front_and_back_camera_buttons_switch_preview_yaw() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+
+        fn app() -> Element {
+            let yaw = use_state(|| PREVIEW_YAW_FRONT);
+            let cam_epoch = use_state(|| 0_u32);
+            let cur_yaw = *yaw.read() + if (*cam_epoch.read() & 1) == 1 { 0.0002 } else { 0.0 };
+            let is_back = (cur_yaw - PREVIEW_YAW_BACK).abs() < 1.0;
+            let account = MinecraftAccount {
+                id: uuid::Uuid::nil(),
+                username: "Tester".to_string(),
+                access_token: String::new(),
+                refresh_token: String::new(),
+                expires: chrono::Utc::now(),
+                kind: oneclient_auth::AccountKind::Offline,
+                signed_out: false,
+            };
+
+            rect()
+                .vertical()
+                .width(Size::px(360.))
+                .height(Size::px(340.))
+                .child(preview_stage(
+                    "00000000-0000-0000-0000-000000000000",
+                    cur_yaw,
+                    is_back,
+                    &account,
+                    yaw,
+                    cam_epoch,
+                    PREVIEW_MAX_HEIGHT_PX,
+                ))
+                .child(
+                    label().text(format!("yaw:{:.2}:epoch:{}", *yaw.read(), *cam_epoch.read())),
+                )
+                .into_element()
+        }
+
+        assert_eq!(t("oneclient.skins.search.placeholder"), "Search...");
+
+        let mut test = launch_test(app);
+        for _ in 0..3 {
+            test.sync_and_update();
+        }
+        assert!(
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "yaw:0.45:epoch:0"))
+                .is_some()
+        );
+
+        let back_chip = test
+            .find(|node, el| {
+                Label::try_downcast(el)
+                    .filter(|l| l.text == "Back")
+                    .map(|_| node.layout().area)
+            })
+            .expect("Back chip must render");
+        test.click_cursor((f64::from(back_chip.center().x), f64::from(back_chip.center().y)));
+        for _ in 0..3 {
+            test.sync_and_update();
+        }
+        assert!(
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "yaw:2.72:epoch:1"))
+                .is_some(),
+            "Clicking Back must switch yaw to PREVIEW_YAW_BACK"
+        );
+
+        let front_chip = test
+            .find(|node, el| {
+                Label::try_downcast(el)
+                    .filter(|l| l.text == "Front")
+                    .map(|_| node.layout().area)
+            })
+            .expect("Front chip must render");
+        test.click_cursor((f64::from(front_chip.center().x), f64::from(front_chip.center().y)));
+        for _ in 0..3 {
+            test.sync_and_update();
+        }
+        assert!(
+            test.find(|_, el| Label::try_downcast(el).filter(|l| l.text == "yaw:0.45:epoch:2"))
+                .is_some(),
+            "Clicking Front must switch yaw back to PREVIEW_YAW_FRONT"
         );
     }
 }

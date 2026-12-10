@@ -293,11 +293,9 @@ impl Component for PlayerModel {
         let mut wheel_zoom = use_state(|| 1f32);
 
         let view = (self.uuid.clone(), self.yaw.to_bits(), self.pitch.to_bits());
-        let target_yaw = self.yaw;
-        let target_pitch = self.pitch;
-        use_side_effect_with_deps(&view, move |_| {
-            yaw.set(target_yaw);
-            pitch.set(target_pitch);
+        use_side_effect_with_deps(&view, move |(_, yaw_bits, pitch_bits)| {
+            yaw.set(f32::from_bits(*yaw_bits));
+            pitch.set(f32::from_bits(*pitch_bits));
             drag.set(None);
             wheel_zoom.set(1.);
         });

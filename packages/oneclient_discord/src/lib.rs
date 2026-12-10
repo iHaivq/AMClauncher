@@ -310,7 +310,9 @@ fn build_activity<'a>(
             Assets::new()
                 .large_image(DISCORD_RPC_ICON_URL)
                 .large_text(APP_NAME)
-                .large_url(GITHUB_REPO_URL),
+                .large_url(GITHUB_REPO_URL)
+                .small_image(DISCORD_RPC_ICON_URL)
+                .small_text(APP_NAME),
         )
         .buttons(vec![
             Button::new(button_label, DISCORD_URL),
@@ -335,6 +337,8 @@ mod tests {
         assert_eq!(json["state"], "In the launcher");
         assert_eq!(json["assets"]["large_image"], DISCORD_RPC_ICON_URL);
         assert_eq!(json["assets"]["large_text"], "AMC Launcher");
+        assert_eq!(json["assets"]["small_image"], DISCORD_RPC_ICON_URL);
+        assert_eq!(json["assets"]["small_text"], "AMC Launcher");
         assert_eq!(json["buttons"][0]["label"], "Discord Support");
         assert_eq!(json["buttons"][0]["url"], DISCORD_URL);
         assert_eq!(json["buttons"][1]["label"], "GitHub");
